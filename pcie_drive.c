@@ -29,7 +29,6 @@
 #define MSIX_VECTOR_TABLE_REG     0x00008000        
 #define MAX_DEV                   1
 
-
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Raitec");
 
@@ -82,32 +81,50 @@ static int xdmadev_release(struct inode *inode, struct file *file)
 
 static ssize_t xdmadev_read(struct file *file, char __user *buff, size_t count, loff_t *off)
 {
-        ssize_t bcount = 100;
-        printk("Read operation \n");
+        printk("Read operation \n");    
+        uint8_t *data = "Kernel learn folder \n";
+        size_t datalen = strlen(data);
+        ssize_t bytes = count < (datalen - (*off)) ? count : (datalen - (*off)); 
 
-        return bcount;
+        if(count > datalen) {
+                count = datalen;
+        }
+
+        if(copy_to_user(buff, data, bytes)) {
+                printk("Read fault!\n");
+                return -EFAULT;
+        }
+        
+        (*off) += bytes;
+        return bytes;
 };
 
 static ssize_t xdmadev_write(struct file *file, const char __user *buff, size_t count, loff_t *off)
 {
         printk("Write operation \n");
-        ssize_t bcount = 100;
-        char data[bcount];
-        memset(data, 0, 100);
+        size_t maxdatalen = 30, ncopied;
+        uint8_t data[maxdatalen];
+        size_t nc;
 
-        if(copy_from_user(data, buff, bcount) != 0) {
+        if(count < maxdatalen) {
+                maxdatalen = count;
+        }
+
+        nc = copy_from_user(data, buff, maxdatalen);
+        if(nc != 0) {
                 printk("Write fault!\n");
                 return -EFAULT;
         }
 
-        printk("Value 1 is %x\n", data[0]);
-        printk("Value 2 is %x\n", data[1]);
-        printk("Value 3 is %x\n", data[2]);
-        return bcount;
+        printk("%s\n", data);
+
+        return count;
 };
 
 static long xdmadev_ioctl(struct file *file, unsigned int cmd, unsigned long arg) {
         printk("IOCTL is issued\n");
+        printk("IOCTL command is %d\n", cmd);
+        printk("IOCTL args are %ld\n", arg);
         return 0;
 };
 
