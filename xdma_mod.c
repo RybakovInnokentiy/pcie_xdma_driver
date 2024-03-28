@@ -14,7 +14,7 @@
 #include <linux/kernel.h>
 #include <asm/uaccess.h>
 #include <linux/dmaengine.h>
-#include "pcie_drive.h"
+#include "xdma_mod.h"
 #include "xdma_cdev.h"
 
 MODULE_LICENSE("GPL");
@@ -177,7 +177,7 @@ void h2c_c2h_initial_setup(void __iomem* ptr_bar0){
         iowrite32(0x00000003, ptr_bar0 + (IRQ_BLOCK_REG + 0x04));
 }
 
-static int xtrx_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) {
+static int xdma_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) {
         int err = 0;
         unsigned long bar_0_start, bar_0_len, bar_1_start, bar_1_len;
         void __iomem *ptr_bar0, *ptr_bar1;
@@ -239,7 +239,7 @@ static int xtrx_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) 
 
 }
 
-static void xtrx_remove(struct pci_dev *pcie_dev) {
+static void xdma_remove(struct pci_dev *pcie_dev) {
         pci_iounmap(pcie_dev, hw_ptr_global_0);
         pci_iounmap(pcie_dev, hw_ptr_global_1);
         free_irq(pcie_dev->irq, pcie_dev);
@@ -255,14 +255,14 @@ MODULE_DEVICE_TABLE(pci, pci_ids);
 static struct pci_driver pci_driver = {
         .name                = DRV_NAME,
         .id_table        = pci_ids,
-        .probe                = xtrx_probe,
-        .remove                = xtrx_remove
+        .probe                = xdma_probe,
+        .remove                = xdma_remove
 };
 
 static int __init xdma_init(void) {
         int err;
 
-        err = xdma_cdev_init();
+        // err = xdma_cdev_init();
 
         return pci_register_driver(&pci_driver);;
 }
@@ -277,7 +277,7 @@ static void __exit xdma_cleanup(void) {
         }
         class_unregister(xdmadev_class);
         class_destroy(xdmadev_class);
-        pci_unregister_driver(&xtrx_driver);
+        pci_unregister_driver(&pci_driver);
 }
 
 module_init(xdma_init);

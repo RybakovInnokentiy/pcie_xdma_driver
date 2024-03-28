@@ -1,7 +1,7 @@
 #ifndef _PCIE_XIL_H
 #define _PCIE_XIL_H
 
-#define DRV_NAME                "pru_pcie_drive"
+#define DRV_NAME                "xdma"
 #define VENDOR_ID                0x10EE
 #define DEVICE_ID                0x7012
 
