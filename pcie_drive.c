@@ -8,12 +8,12 @@
 #include <linux/dma-mapping.h>
 #include <linux/ioctl.h>
 #include <linux/mm.h>
-#include <linux/dmaengine.h>
 #include <linux/fs.h>
 #include <linux/types.h>
 #include <linux/cdev.h>
 #include <linux/kernel.h>
 #include <asm/uaccess.h>
+#include <linux/dmaengine.h>
 
 #define DRV_NAME                "pru_pcie_drive"
 #define VENDOR_ID                0x10EE
@@ -155,20 +155,9 @@ static ssize_t xdmadev_write(struct file *file, const char __user *buff, size_t 
         dma_addr_t dma_desc_handle = 0;
         void __iomem *dma_transfer;
         ssize_t bytes = count < (maxdatalen - (*off)) ? count : (maxdatalen - (*off));
-        uint8_t *data = kzalloc(count*sizeof(uint8_t), GFP_KERNEL);
-        dma_desc = dma_alloc_coherent(xdmadev_data[0].pciedev, sizeof(struct xdma_descriptor), &dma_desc_handle, GFP_KERNEL);
-        dma_transfer = dma_alloc_coherent(xdmadev_data[0].pciedev, 4096*sizeof(uint8_t), &dma_transfer_handle, GFP_KERNEL);
+        uint8_t *data = "";
 
-        dma_desc->magic = 0xAD4B0002;
-        dma_desc->len = 4096;
-        dma_desc->src_adr_low = dma_transfer_handle;
-        dma_desc->src_adr_high = 0x00000000;
-        dma_desc->dst_adr_low = pcie_dev->bar_1_hw;
-        dma_desc->dst_adr_high = 0x00000000;
-        dma_desc->nxt_adr_low = 0x00000000;
-        dma_desc->nxt_adr_high = 0x00000000;
-
-        if(copy_from_user(dma_transfer, buff, bytes)) {
+        if(copy_from_user(data, buff, bytes)) {
                 printk("Write fault!\n");
                 return -EFAULT;
         }
@@ -179,8 +168,6 @@ static ssize_t xdmadev_write(struct file *file, const char __user *buff, size_t 
         iowrite32(0x00000001, hw_ptr_global_0 + (H2C_CHANNEL_REG + 0x04));
 
         kfree(data);
-        dma_free_coherent(xdmadev_data[0].pciedev, sizeof(struct xdma_descriptor), dma_desc, dma_desc_handle);
-        dma_free_coherent(xdmadev_data[0].pciedev, 4096*sizeof(uint8_t), dma_transfer, dma_transfer_handle);
         (*off) += bytes;
         return bytes;
 };
@@ -241,7 +228,7 @@ static int xtrx_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) 
         void __iomem *ptr_bar0, *ptr_bar1;
         void __iomem *dma_buffer;
         dma_addr_t dma_handle = 0;
-        // struct xdma_descriptor *desc_1 = kmalloc(sizeof(struct xdma_descriptor*), GFP_KERNEL);
+        struct dma_chan *pci_dma_channel;
 
         /* Enable device */
         err = pci_enable_device(pcie_dev);
@@ -250,12 +237,6 @@ static int xtrx_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) 
                 return err;
         }
 
-        // err = pci_request_region(pcie_dev, 0, DRV_NAME);
-        // if(err) {
-        //         printk("Error in requesting regions!\n");
-        //         pci_disable_device(pcie_dev);
-        //         return err;
-        // }
 
         /* Register interrupt */
 
@@ -270,8 +251,6 @@ static int xtrx_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) 
                 return err;
         }
 
-
-        // pci_set_master(pcie_dev);
 
         bar_0_start = pci_resource_start(pcie_dev, 0);
         bar_0_len = pci_resource_len(pcie_dev, 0);
@@ -292,21 +271,13 @@ static int xtrx_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) 
         hw_ptr_global_0 = ptr_bar0;
         hw_ptr_global_1 = ptr_bar1;
 
-        printk("physical address is 0x%08x\n", bar_1_start);
+        pci_dma_channel = dma_request_chan(&pcie_dev->dev, "tx");
 
-        printk("BAR0 at 0x%08x mapped to 0x%p\n", bar_0_start, ptr_bar0);
-        printk("BAR1 at 0x%08x mapped to 0x%p\n", bar_1_start, ptr_bar1);
-        printk("Hardware pointer 0 is 0x%p\n", hw_ptr_global_0);
-        printk("Hardware pointer 1 is 0x%p\n", hw_ptr_global_1);
+        printk("DMA channel 0 id is %d\n", pci_dma_channel->chan_id);
+
         printk("Read value is 0x%08x\n", ioread32(ptr_bar0 + 00000));
-        h2c_c2h_initial_setup(ptr_bar0);
 
-        // if(!dma_set_mask_and_coherent(&pcie_dev->dev, DMA_BIT_MASK(32))){
-        //         printk("Couldn't set 32-bit mask!\n");
-        //         return 1;
-        // }
-
-        create_char_devs();
+        // create_char_devs();
         xdmadev_data[0].pciedev = &pcie_dev->dev;
 
         return 0;
