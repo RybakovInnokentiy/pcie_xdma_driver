@@ -1,5 +1,5 @@
-#ifndef _PCIE_XIL_H
-#define _PCIE_XIL_H
+#ifndef __XDMA_MOD_H
+#define __XDMA_MOD_H
 
 #define DRV_NAME                "xdma"
 #define VENDOR_ID                0x10EE
@@ -15,19 +15,40 @@
 #define MSIX_VECTOR_TABLE_REG     0x00008000        
 #define MAX_DEV                   1
 
+#define XDMA_BAR_NUM 			  2
+#define XDMA_CHANNEL_NUM_MAX      1
+#define MAX_USER_IRQ	 		  1
+
+#define MAGIC_ENGINE			  0xEEEEEEEEUL
+#define MAGIC_DEVICE			  0xDDDDDDDDUL
+#define MAGIC_CHAR				  0xCCCCCCCCUL
+#define MAGIC_BITSTREAM 		  0xBBBBBBBBUL
+
+#define XDMA_BAR_NUM 	  	  	  2
+#define XDMA_CONFIG_BAR_NUM 	  0
+#define XDMA_DMA_BAR_NUM 	  	  1
+
+#define CHANNEL_SPACING 	      0x100
+#define XDMA_ID_H2C 			  0x1fc0U
+#define XDMA_ID_C2H 			  0x1fc1U
+#define H2C_CHANNEL_OFFSET 		  0x1000
+#define SGDMA_OFFSET_FROM_CHANNEL 0x4000
+
+#define XDMA_ENGINE_XFER_MAX_DESC 0x800
+
+#define XDMA_ENG_IRQ_NUM	(1)
+#define XDMA_MAX_ADJ_BLOCK_SIZE	0x40
+#define XDMA_PAGE_SIZE		0x1000
+
+/* ******************************* 
+	*******************************/
+
 struct pcie_dev_private {
         unsigned int dev_minor;
         void __iomem *ptr_bar0;
         void __iomem *ptr_bar1;
         unsigned long bar_0_hw;
         unsigned long bar_1_hw;
-};
-
-struct xdma_device_data {
-        struct device* xdmadev;
-        struct device* pciedev;
-        struct cdev cdev;
-        dev_t dev_id;
 };
 
 struct xdma_descriptor {
@@ -41,6 +62,118 @@ struct xdma_descriptor {
         unsigned int nxt_adr_high;
 };
 
+/* ******************************* 
+	*******************************/
+
+struct engine_regs {
+	u32 identifier;
+	u32 control;
+	u32 control_w1s;
+	u32 control_w1c;
+	u32 reserved_1[12];	/* padding */
+
+	u32 status;
+	u32 status_rc;
+	u32 completed_desc_count;
+	u32 alignments;
+	u32 reserved_2[14];	/* padding */
+
+	u32 poll_mode_wb_lo;
+	u32 poll_mode_wb_hi;
+	u32 interrupt_enable_mask;
+	u32 interrupt_enable_mask_w1s;
+	u32 interrupt_enable_mask_w1c;
+	u32 reserved_3[9];	/* padding */
+
+	u32 perf_ctrl;
+	u32 perf_cyc_lo;
+	u32 perf_cyc_hi;
+	u32 perf_dat_lo;
+	u32 perf_dat_hi;
+	u32 perf_pnd_lo;
+	u32 perf_pnd_hi;
+} __packed;
+
+struct engine_sgdma_regs {
+	u32 identifier;
+	u32 reserved_1[31];	/* padding */
+
+	/* bus address to first descriptor in Root Complex Memory */
+	u32 first_desc_lo;
+	u32 first_desc_hi;
+	/* number of adjacent descriptors at first_desc */
+	u32 first_desc_adjacent;
+	u32 credits;
+} __packed;
+
+
+struct xdma_desc {
+	u32 control;
+	u32 bytes;
+	u32 src_addr_lo;
+	u32 src_addr_hi;
+	u32 dst_addr_lo;
+	u32 dst_addr_hi;
+
+	u32 next_lo;
+	u32 next_hi;
+} __packed;
+
+struct xdma_engine {
+	struct xdma_dev *xdev;
+	char name[16];
+	u8 channel;
+	enum dma_data_direction dir;
+
+	/* HW register address offsets */
+	struct engine_regs *regs;
+	struct engine_sgdma_regs *sgdma_regs;
+
+	dma_addr_t desc_bus;
+	struct xdma_desc *desc;
+	int desc_idx;
+	int desc_used;
+	u32 desc_max;
+
+	struct work_struct work;
+
+	struct list_head transfer_list;
+	u32 interrupt_enable_mask_value;
+	u32 irq_bitmask;
+
+};
+
+struct xdma_dev {
+	const char *mod_name;
+	struct pci_dev *pdev;
+	unsigned long magic;
+	/* PCIe BAR managment */
+	void __iomem *bar[XDMA_BAR_NUM];
+	int user_bar_idx;
+	int config_bar_idx;
+
+	/* PCIe BAR managment */
+	int irq_count;
+	int irq_line;
+	int msi_enabled;
+	unsigned int mask_irq_user;
+
+	/* PCIe BAR managment */
+	u32 mask_irq_h2c;
+	u32 mask_irq_c2h;
+	struct xdma_engine engine_h2c[XDMA_CHANNEL_NUM_MAX];
+	struct xdma_engine engine_c2h[XDMA_CHANNEL_NUM_MAX];
+
+};
+
+struct xdma_pci_dev {
+	struct pci_dev *pdev;
+	struct xdma_dev *xdev;
+	int major;
+	int user_max;
+	int c2h_channel_max;
+	int h2c_channel_max;
+};
 
 static struct class* xdmadev_class = NULL;
 static int dev_major = 0;

@@ -1,0 +1,393 @@
+#include "xdma_engine.h"
+
+
+inline void write_register(u32 value, void *iomem, unsigned long off)
+{
+	iowrite32(value, iomem);
+}
+
+inline u32 read_register(void *iomem)
+{
+	return ioread32(iomem);
+}
+
+static struct xdma_pci_dev *xpdev_alloc(struct pci_dev *pdev)
+{
+        struct xdma_pci_dev *xpdev = kmalloc(sizeof(*xpdev), GFP_KERNEL);
+        if(!xpdev)
+                return NULL;
+        memset(xpdev, 0, sizeof(*xpdev));
+
+        xpdev->pdev = pdev;
+        xpdev->user_max = MAX_USER_IRQ;
+        xpdev->c2h_channel_max = XDMA_CHANNEL_NUM_MAX;
+        xpdev->h2c_channel_max = XDMA_CHANNEL_NUM_MAX;
+
+        return xpdev;
+
+}
+
+static struct xdma_dev *alloc_dev_instance(struct pci_dev *pdev)
+{
+	int i;
+	struct xdma_dev *xdev;
+	struct xdma_engine *engine;
+
+	xdev = kzalloc(sizeof(struct xdma_dev), GFP_KERNEL);
+	if(!xdev) {
+		pr_info("OOM, xdma_dev.\n");
+		return NULL;
+	}
+
+	xdev->magic = MAGIC_DEVICE;
+	xdev->config_bar_idx = -1;
+	xdev->user_bar_idx = -1;
+	xdev->bypass_bar_idx = -1;
+	xdev->irq_line = -1;
+
+	xdev->pdev = pdev;
+
+	engine = xdev->engine_h2c;
+	for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++, engine++) {
+		INIT_LIST_HEAD(&engine->transfer_list);
+	}
+
+	engine = xdev->engine_c2h;
+	for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++, engine++) {
+		INIT_LIST_HEAD(&engine->transfer_list);
+	}
+
+	return xdev;
+}
+
+static int map_single_bar(struct xdma_dev *xdev, struct pci_dev *pdev, int idx)
+{
+	resource_size_t bar_start;
+	resource_size_t bar_len;
+	resource_size_t map_len;
+
+	bar_start = pci_resource_start(pdev, idx);
+	bar_len = pci_resource_len(pdev, idx);
+	map_len = bar_len;
+
+	xdev->bar[idx] = NULL;
+
+	if(!bar_len)
+		return 0;
+
+	xdev->bar[idx] = pci_iomap(pdev, idx, map_len);
+
+	if(!xdev->bar[idx]) {
+		pr_info("Could not map BAR %d. \n", idx);
+		return -1;
+	}
+
+	pr_info("BAR%d at 0x%llx mapped at 0x%p, length=%llu(/%llu)\n", idx, (u64)bar_start, xdev->bar[idx], (u64)map_len, (u64)bar_len);
+
+	return (int)map_len;
+
+}
+
+static void unmap_bars(struct xdma_dev *xdev, struct pci_dev *pdev)
+{
+	int i;
+
+	for(i = 0; i < XDMA_BAR_NUM; i++) {
+		if(xdev->bar[i]) {
+			pci_iounmap(pdev, xdev->bar[i]);
+			xdev->bar[i] = NULL;
+		}
+	}
+
+	xdev->config_bar_idx = -1;
+	xdev->config_bar_idx = -1;
+}
+
+static int map_bars(struct xdma_dev *xdev, struct pci_dev *pdev)
+{
+	int rv;
+
+	/*Map config BAR*/
+	rv = map_single_bar(xdev, pdev, XDMA_CONFIG_BAR_NUM);
+
+	if(rv <= 0) {
+		pr_info("%s, map config bar %d failed, %d.\n", dev_name(&pdev->dev), XDMA_CONFIG_BAR_NUM, rv);
+		goto fail;
+	}
+	
+	xdev->config_bar_idx = XDMA_CONFIG_BAR_NUM;
+
+
+	/* Map DMA bar*/
+	rv = map_single_bar(xdev, pdev, XDMA_DMA_BAR_NUM);
+
+	if(rv <= 0) {
+		pr_info("%s, map DMA bar %d failed, %d.\n", dev_name(&pdev->dev), XDMA_DMA_BAR_NUM, rv);
+		goto fail;
+	}
+	
+	xdev->user_bar_idx = XDMA_DMA_BAR_NUM;
+
+	return 0;
+
+	fail:
+		unmap_bars(xdev, pdev);
+		return rv;
+
+}
+
+static int get_engine_channel_id(struct engine_regs *regs)
+{
+	int value;
+
+	if (!regs) {
+		pr_err("Invalid engine registers\n");
+		return -EINVAL;
+	}
+
+	value = read_register(&regs->identifier);
+
+	return (value & 0x00000f00U) >> 8;
+}
+
+static int get_engine_id(struct engine_regs *regs)
+{
+	int value;
+
+	if(!regs) {
+		pr_err("Invalid engine register \n");
+		return -EINVAL;
+	}
+
+	value = read_register(&regs->identifier);
+ 
+	return (value & 0x00000f00U) >> 8;
+}
+
+static int engine_init(struct xdma_engine *engine, struct xdma_dev *xdev,
+		       int offset, enum dma_data_direction dir, int channel)
+{
+	int rv;
+	u32 val;
+
+	engine->channel = channel;
+	engine->irq_bitmask = (1 << XDMA_ENG_IRQ_NUM) - 1;
+	engine->xdev = xdev;
+	engine->regs = xdev->bar[xdev->config_bar_idx] + offset;
+	engine->sgdma_regs = xdev->bar[xdev->config_bar_idx] + offset + SGDMA_OFFSET_FROM_CHANNEL;
+
+	engine->dir = dir;
+	snprintf(engine->name, sizeof(engine->name), "%d-%s%d-%s", xdev->idx, (dir == DMA_TO_DEVICE) ? "H2C" : "C2H", channel, "MM");
+	engine->desc_max = XDMA_ENGINE_XFER_MAX_DESC;
+
+	// INIT_WORK(&engine->work, engine_service_work);
+
+	rv = engines_alloc_resource(engine);
+	if(rv)
+		return rv;
+
+	rv = engine_init_regs(engine);
+		if (rv)
+			return rv;
+
+	return 0;
+}
+
+static void engine_free_resource(struct xdma_engine *engine)
+{
+	struct xdma_dev *xdev = engine->xdev;
+
+	if(engine->desc) {
+		dbg_init("device %s, engine %s pre-alloc desc 0x%p, 0x%llx.\n", dev_name(&xdev->pdev->dev), engine->name, engine->desc, engine->desc_bus);
+		dma_free_coherent(&xdev->pdev->dev, engine->desc_max * sizeof(struct xdma_desc), engine->desc, engine->desc_bus);
+		engine->desc = NULL;
+	}
+}
+
+static int engine_alloc_resource(struct xdma_engine *engine)
+{
+	struct xdma_dev *xdev = engine->xdev;
+
+	engine->desc = dma_alloc_coherent(&xdev->pdev->dev, engine->desc_max * sizeof(struct xdma_desc), &engine->desc_bus, GFP_KERNEL);
+
+	if(!engine->desc) {
+		pr_warn("dev %s, %s pre-alloc desc OOM.\n", dev_name(&xdev->pdev->dev), engine->name);
+		goto err_out;
+	}
+
+	return 0;
+
+	err_out:
+		engine_free_resource(engine);
+		return -ENOMEM;
+}
+
+static void engine_alignments(struct xdma_engine *engine)
+{
+	u32 w;
+	u32 align_bytes;
+	u32 granularity_bytes;
+	u32 address_bits;
+
+	w = read_register(&engine->regs->alignments);
+	align_bytes = (w & 0x00ff0000U) >> 16;
+	granularity_bytes = (w & 0x0000ff00U) >> 8;
+	address_bits = (w & 0x000000ffU);
+
+	if(w) {
+		engine->addr_align = align_bytes;
+		engine->len_granularity = granularity_bytes;
+		engine->addr_bits = address_bits;
+	} else {
+		engine->addr_align = 1;
+		engine->len_granularity = 1;
+		engine->addr_bits = 64;
+	}
+}
+
+static int engine_init_regs(struct xdma_engine *engine)
+{
+	u32 reg_value;
+
+	write_register(XDMA_CTRL_NON_INCR_ADDR, &engine->regs->control_w1c, (unsigned long) (&engine->regs->control_w1c) - (unsigned long) (&engine->regs));
+
+	engine_alignments(engine);
+
+	reg_value = XDMA_CTRL_IE_DESC_ALIGN_MISMATCH;
+	reg_value |= XDMA_CTRL_IE_MAGIC_STOPPED;
+	reg_value |= XDMA_CTRL_IE_MAGIC_STOPPED;
+	reg_value |= XDMA_CTRL_IE_READ_ERROR;
+	reg_value |= XDMA_CTRL_IE_DESC_ERROR;
+	reg_value |= XDMA_CTRL_IE_DESC_STOPPED;
+	reg_value |= XDMA_CTRL_IE_DESC_COMPLETED;
+
+	write_register(reg_value, &engine->regs->interrupt_enable_mask, (unsigned long)(&engine->regs->interrupt_enable_mask) - (unsigned long)(&engine->regs));
+
+	engine->interrupt_enable_mask_value = reg_value;
+
+	return 0;
+}
+
+static int probe_for_engine(struct xdma_dev *xdev, enum dma_data_direction dir, int channel)
+{
+	struct engine_regs *regs;
+	struct xdma_engine *engine;
+	int offset = channel * CHANNEL_SPACING;
+	u32 engine_id;
+	u32 engine_id_expected;
+	u32 channel_id;
+	int rv;
+
+	if(dir == DMA_TO_DEVICE) {
+		engine = &xdev->engine_h2c[channel];
+	} else {
+		offset += H2C_CHANNEL_OFFSET;
+		engine = &xdev->engine_c2h[channel];
+	}
+
+	regs = xdev->bar[xdev->config_bar_idx] + offset;
+	engine_id = get_engine_id(regs);
+	channel_id = get_engine_channel_id(regs);
+
+	rv = engine_init(engine, xdev, offset, dir, channel);
+	if(rv != 0) {
+		pr_info("failed to create AXI %s %d engine.\n", dir == DMA_TO_DEVICE ? "H2C" : "C2H", channel);
+		return rv;
+	}
+
+	return 0;
+
+}
+
+static int probe_engines(struct xdma_dev *xdev)
+{
+	int i;
+	int rv = 0;
+
+	if(!xdev) {
+		pr_err("Invalid xdev\n");
+		return -EINVAL;
+	}
+
+	/* iterate over channels */
+
+	for(i = 0; i < xdev->h2c_channel_max; i++) {
+		rv = probe_for_engine(xdev, DMA_TO_DEVICE, i);
+		if(rv)
+			break;
+	}
+	xdev->h2c_channel_max = i;
+
+	for(i = 0; i < xdev->c2h_channel_max; i++) {
+		rv = probe_for_engine(xdev, DMA_FROM_DEVICE, i);
+		if(rv)
+			break;
+	}
+	xdev->c2h_channel_max = i;
+
+	return 0
+}
+
+static int enable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
+{
+	int rv = 0;
+
+	if (!xdev) {
+		pr_err("Invalid xdev\n");
+		return -EINVAL;
+	}
+
+	if (!pdev) {
+		pr_err("Invalid pdev\n");
+		return -EINVAL;
+	}
+
+	return rv;
+
+}
+
+void *xdma_device_open(struct pci_dev *pdev)
+{
+	struct xdma_dev *xdev = NULL;
+	int rv = 0;
+
+	xdev = alloc_dev_instance(pdev);
+	if(!xdev)
+		return NULL;
+	xdev->mod_name = DRV_NAME;
+	xdev->user_max = MAX_USER_IRQ;
+	xdev->h2c_channel_max = XDMA_CHANNEL_NUM_MAX;
+	xdev->c2h_channel_max = XDMA_CHANNEL_NUM_MAX;
+
+	rv = pci_enable_device(pdev);
+	if (rv) {
+		dbg_init("pci_enable_device() failed, %d.\n", rv);
+		goto err_enable;
+	}
+
+	pci_set_master(pdev);
+
+	rv = pci_request_regions(pdev, xdev->mod_name);
+	if(rv)
+		goto err_regions;
+
+	rv = map_bars(xdev, pdev);
+	if(rv)
+		goto err_map;
+
+	if(!dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32))) {
+		pci_set_consistent_dma_mask(pdev, DMA_BIT_MASK(32));
+		dbg_init("Using a 32-bit DMA mask. \n");
+	} else {
+		dbg_init("No suitable DMA possible. \n");
+		return -EINVAL;
+	}
+
+	rv = probe_engines(xdev);
+	if(rv)
+		goto err_mask;
+
+	rv = enable_msi_msix(xdev);
+	if(rv < 0)
+		goto err_mask;
+}

@@ -16,123 +16,10 @@
 #include <linux/dmaengine.h>
 #include "xdma_mod.h"
 #include "xdma_cdev.h"
+#include "xdma_engine.h"
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Raitec");
-
-static struct xdma_device_data xdmadev_data[MAX_DEV];
-
-static int xdmadev_open(struct inode *inode, struct file *file)
-{
-        printk("XDMA opened\n");
-        struct pcie_dev_private *dev_priv;
-        unsigned int minor = iminor(inode);
-
-        dev_priv = kzalloc(sizeof(struct pcie_dev_private), GFP_KERNEL);
-        if(!dev_priv) {
-                printk("Can't open device!\n");
-                return -ENOMEM;
-        }
-
-
-        dev_priv->dev_minor = minor;
-        dev_priv->ptr_bar0 = hw_ptr_global_0;
-        dev_priv->ptr_bar1 = hw_ptr_global_1;
-        dev_priv->bar_0_hw = bar_0_hw_global;
-        dev_priv->bar_1_hw = bar_1_hw_global;
-
-        file->private_data = dev_priv;
-
-        return 0;
-}
-
-static int xdmadev_release(struct inode *inode, struct file *file)
-{
-        printk("Device released \n");
-        struct pcie_dev_private *dev_priv = file->private_data;
-        kfree(dev_priv);
-        iowrite32(0x00000000, hw_ptr_global_0 + (H2C_CHANNEL_REG + 0x04));
-        iowrite32(0x00000000, hw_ptr_global_0 + (C2H_CHANNEL_REG + 0x04));
-        dev_priv = NULL;
-        return 0;
-};
-
-static ssize_t xdmadev_read(struct file *file, char __user *buff, size_t count, loff_t *off)
-{
-        printk("Read operation \n"); 
-        struct xdma_descriptor *dma_desc;  
-        void __iomem *dma_transfer; 
-        dma_addr_t dma_transfer_handle = 0;
-        dma_addr_t dma_desc_handle = 0;
-        struct pcie_dev_private *pcie_dev = file->private_data;
-        dma_desc = dma_alloc_coherent(xdmadev_data[0].pciedev, sizeof(struct xdma_descriptor), &dma_desc_handle, GFP_KERNEL);
-        dma_transfer = dma_alloc_coherent(xdmadev_data[0].pciedev, 4096*sizeof(uint8_t), &dma_transfer_handle, GFP_KERNEL);
-        uint8_t *data = "Kernel learn folder \n";
-        size_t datalen = strlen(data);
-        datalen = 4096;
-        ssize_t bytes = count < (datalen - (*off)) ? count : (datalen - (*off));
-
-        dma_desc->magic = 0xAD4B0002;
-        dma_desc->len = 4096;
-        dma_desc->src_adr_low = pcie_dev->bar_1_hw;
-        dma_desc->src_adr_high = 0x00000000;
-        dma_desc->dst_adr_low = dma_transfer_handle;
-        dma_desc->dst_adr_high = 0x00000000;
-        dma_desc->nxt_adr_low = 0x00000000;
-        dma_desc->nxt_adr_high = 0x00000000;
-
-        iowrite32((unsigned int) dma_desc_handle, hw_ptr_global_0 + (C2H_SGDMA_REG + 0x80));
-        iowrite32(0x00000000, hw_ptr_global_0 + (C2H_SGDMA_REG + 0x84));
-        iowrite32(0x00000000, hw_ptr_global_0 + (C2H_SGDMA_REG + 0x88));
-        iowrite32(0x00000001, hw_ptr_global_0 + (C2H_CHANNEL_REG + 0x04));
-
-        if(copy_to_user(buff, dma_transfer, bytes)) {
-                printk("Read fault!\n");
-                return -EFAULT;
-        }
-
-        printk("%s\n", dma_transfer);
-        dma_free_coherent(xdmadev_data[0].pciedev, sizeof(struct xdma_descriptor), dma_desc, dma_desc_handle);
-        dma_free_coherent(xdmadev_data[0].pciedev, 4096*sizeof(uint8_t), dma_transfer, dma_transfer_handle);
-
-        (*off) += bytes;
-        return bytes;
-};
-
-static ssize_t xdmadev_write(struct file *file, const char __user *buff, size_t count, loff_t *off)
-{
-        /* mesage format: [register address] [regsiter data] */
-        printk("Write operation \n");
-        struct xdma_descriptor *dma_desc;
-        struct pcie_dev_private *pcie_dev = file->private_data;
-        size_t maxdatalen = 1000;
-        dma_addr_t dma_transfer_handle = 0;
-        dma_addr_t dma_desc_handle = 0;
-        void __iomem *dma_transfer;
-        ssize_t bytes = count < (maxdatalen - (*off)) ? count : (maxdatalen - (*off));
-        uint8_t *data = "";
-
-        if(copy_from_user(data, buff, bytes)) {
-                printk("Write fault!\n");
-                return -EFAULT;
-        }
-
-        iowrite32((unsigned int) dma_desc_handle, hw_ptr_global_0 + (H2C_SGDMA_REG + 0x80));
-        iowrite32(0x00000000, hw_ptr_global_0 + (H2C_SGDMA_REG + 0x84));
-        iowrite32(0x00000000, hw_ptr_global_0 + (H2C_SGDMA_REG + 0x88));
-        iowrite32(0x00000001, hw_ptr_global_0 + (H2C_CHANNEL_REG + 0x04));
-
-        kfree(data);
-        (*off) += bytes;
-        return bytes;
-};
-
-static long xdmadev_ioctl(struct file *file, unsigned int cmd, unsigned long arg) {
-        printk("IOCTL is issued\n");
-        printk("IOCTL command is %d\n", cmd);
-        printk("IOCTL args are %ld\n", arg);
-        return 0;
-};
 
 static const struct file_operations xdmadev_fops = {
         .owner = THIS_MODULE,
@@ -143,107 +30,31 @@ static const struct file_operations xdmadev_fops = {
         .write = xdmadev_write
 };
 
-int create_char_devs(void)
-{
-        int err;
-        dev_t dev;
-
-        err = alloc_chrdev_region(&(xdmadev_data[0].dev_id), 0, MAX_DEV, "xdma_comm");
-        dev_major = MAJOR(xdmadev_data[0].dev_id);
-        xdmadev_class = class_create("xdma_comm");
-
-        for(int i = 0; i < MAX_DEV; i++)
-        {
-                cdev_init(&xdmadev_data[i].cdev, &xdmadev_fops);
-                xdmadev_data[i].cdev.owner = THIS_MODULE;
-                cdev_add(&xdmadev_data[i].cdev, MKDEV(dev_major, i), 1);
-                xdmadev_data[i].xdmadev = device_create(xdmadev_class, NULL, MKDEV(dev_major, i), NULL, "xdma_comm%d", i);
-        }
-
-        return 0;
-}
-
 static irqreturn_t pcie_irq_handler(int irq, void *dev_id)
 {
         printk("Interrupt is handled \n");
         return IRQ_HANDLED;
 }
 
+static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
+        int rv = 0;
+        struct xdma_pci_dev *xpdev = NULL;
+        struct xdma_dev *xdev = NULL;
+        void *hndl;
 
-void h2c_c2h_initial_setup(void __iomem* ptr_bar0){
-        iowrite32(0x00000003, ptr_bar0 + (H2C_CHANNEL_REG + 0x90));
-        iowrite32(0x00000003, ptr_bar0 + (C2H_CHANNEL_REG + 0x90));
-        iowrite32(0x00000003, ptr_bar0 + (IRQ_BLOCK_REG + 0x10));
-        iowrite32(0x00000003, ptr_bar0 + (IRQ_BLOCK_REG + 0x04));
-}
+        xpdev = xpdev_alloc(pdev);
+        if(!xpdev)
+                return -ENOMEM;
 
-static int xdma_probe(struct pci_dev *pcie_dev, const struct pci_device_id *id) {
-        int err = 0;
-        unsigned long bar_0_start, bar_0_len, bar_1_start, bar_1_len;
-        void __iomem *ptr_bar0, *ptr_bar1;
-        void __iomem *dma_buffer;
-        dma_addr_t dma_handle = 0;
-        struct dma_chan *pci_dma_channel;
+        hndl = xdma_device_open(pdev);
 
-        /* Enable device */
-        err = pci_enable_device(pcie_dev);
-        if (err) {
-                dev_err(&pcie_dev->dev, "Cannot enable PCI device, aborting.\n");
-                return err;
-        }
-
-
-        /* Register interrupt */
-
-        err = pci_alloc_irq_vectors(pcie_dev, 1, 5, PCI_IRQ_MSI);
-        if(err < 0) {
-               printk("Unable to allocate PCI IRQs: %d\n", err); 
-        }
-
-        err = request_irq(pcie_dev->irq, pcie_irq_handler, 0, "PRU_PCI_MSI", pcie_dev);
-        if (err) {
-                printk("Unable to request IRQs: %d\n", err);
-                return err;
-        }
-
-
-        bar_0_start = pci_resource_start(pcie_dev, 0);
-        bar_0_len = pci_resource_len(pcie_dev, 0);
-        bar_1_start = pci_resource_start(pcie_dev, 1);
-        bar_1_len = pci_resource_len(pcie_dev, 1);
-
-        ptr_bar0 = pci_iomap(pcie_dev, 0, bar_0_len);
-        if(!ptr_bar0) {
-               printk("Unable to allocate BAR0: %d\n", err); 
-        }
-        ptr_bar1 = pci_iomap(pcie_dev, 1, bar_1_len);
-        if(!ptr_bar1) {
-               printk("Unable to allocate BAR0: %d\n", err); 
-        }
-
-        bar_0_hw_global = bar_0_start;
-        bar_1_hw_global = bar_1_start;
-        hw_ptr_global_0 = ptr_bar0;
-        hw_ptr_global_1 = ptr_bar1;
-
-        pci_dma_channel = dma_request_chan(&pcie_dev->dev, "tx");
-
-        printk("DMA channel 0 id is %d\n", pci_dma_channel->chan_id);
-
-        printk("Read value is 0x%08x\n", ioread32(ptr_bar0 + 00000));
-
-        // create_char_devs();
-        xdmadev_data[0].pciedev = &pcie_dev->dev;
 
         return 0;
 
 }
 
 static void xdma_remove(struct pci_dev *pcie_dev) {
-        pci_iounmap(pcie_dev, hw_ptr_global_0);
-        pci_iounmap(pcie_dev, hw_ptr_global_1);
-        free_irq(pcie_dev->irq, pcie_dev);
-        pci_disable_device(pcie_dev);
+
 }
 
 static struct pci_device_id pci_ids[] = {
@@ -262,22 +73,17 @@ static struct pci_driver pci_driver = {
 static int __init xdma_init(void) {
         int err;
 
-        // err = xdma_cdev_init();
+        err = xdma_cdev_init();
+        if(err < 0) 
+                return err;
 
-        return pci_register_driver(&pci_driver);;
+        return pci_register_driver(&pci_driver);
 }
 
 static void __exit xdma_cleanup(void) {
-
-        for(int i = 0; i < MAX_DEV; i++)
-        {
-                device_destroy(xdmadev_class, MKDEV(dev_major, i));
-                unregister_chrdev_region(xdmadev_data[i].dev_id, 1);
-                cdev_del(&xdmadev_data[i].cdev);
-        }
-        class_unregister(xdmadev_class);
-        class_destroy(xdmadev_class);
+        dbg_init("pci_unregister_driver.\n");
         pci_unregister_driver(&pci_driver);
+        xdma_cdev_cleanup();
 }
 
 module_init(xdma_init);
