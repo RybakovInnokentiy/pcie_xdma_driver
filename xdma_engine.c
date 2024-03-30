@@ -1,6 +1,49 @@
 #include "xdma_engine.h"
 
 
+static void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask)
+{
+	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+
+	write_register(mask, &reg->channel_int_enable_w1c, XDMA_OFS_INT_CTRL);
+}
+
+static irqreturn_t xdma_isr(int irq, void *dev_id)
+{
+	u32 ch_irq;
+	u32 user_irq;
+	u32 mask;
+	struct xdma_dev *xdev;
+	struct interrupt_regs *irq_regs;
+
+	dbg_irq("(irq=%d, dev 0x%p) <<<< ISR.\n", irq, dev_id);
+	if (!dev_id) {
+		pr_err("Invalid dev_id on irq line %d\n", irq);
+		return -IRQ_NONE;
+	}
+	xdev = (struct xdma_dev *)dev_id;
+	if (!xdev) {
+		WARN_ON(!xdev);
+		dbg_irq("%s(irq=%d) xdev=%p ??\n", __func__, irq, xdev);
+		return IRQ_NONE;
+	}
+
+	irq_regs = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+
+	ch_irq = read_register(&irq_regs->channel_int_request);
+	dbg_irq("ch_irq = 0x%08x\n", ch_irq);
+
+	if (ch_irq)
+		channel_interrupts_disable(xdev, ch_irq);
+
+	user_irq = read_register(&irq_regs->user_int_request);
+	dbg_irq("user_irq = 0x%08x\n", user_irq);
+
+	/*Continue of handler */
+	xdev->irq_count++;
+	return IRQ_HANDLED;
+}
+
 inline void write_register(u32 value, void *iomem, unsigned long off)
 {
 	iowrite32(value, iomem);
@@ -342,8 +385,78 @@ static int enable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
 		return -EINVAL;
 	}
 
+	rv = pci_enable_msi(pdev);
+	if(rv < 0)
+		dbg_init("Couldn't enable MSI mode: %d \n", rv);
+
+	xdev->msi_enabled = 1;
+
 	return rv;
 
+}
+
+static int irq_msi_setup(struct xdma_dev *xdev, struct pci_dev *pdev)
+{
+	int rv;
+
+	xdev->irq_line = (int)pdev->irq;
+	rv = request_irq(pdev->irq, xdma_isr, 0, xdev->mod_name, xdev);
+	if (rv)
+		dbg_init("Couldn't use IRQ#%d, %d\n", pdev->irq, rv);
+	else
+		dbg_init("Using IRQ#%d with 0x%p\n", pdev->irq, xdev);
+
+	return rv;
+}
+
+
+static int irq_setup(struct xdma_dev *xdev, struct pci_dev *pdev)
+{
+	u16 pcmd, pcmd_new;
+
+	pci_read_config_word(pdev, PCI_COMMAND, &pcmd);
+
+	pcmd_new = pcmd & ~PCI_COMMAND_INTX_DISABLE;
+
+	if(pcmd_new != pcmd) {
+		pr_info("%s: clear INTX_DISABLE, 0x%x -> 0x%x.\n", dev_name(&pdev->dev), pcmd, pcmd_new);
+		pci_write_config_word(pdev, PCI_COMMAND, pcmd_new);
+	}
+
+	return irq_msi_setup(xdev, pdev);
+}
+
+static void channel_interrupts_enable(struct xdma_dev *xdev, u32 mask)
+{
+	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+
+	write_register(mask, &reg->channel_int_enable_w1s, XDMA_OFS_INT_CTRL);
+}
+
+static inline u32 build_u32(u32 hi, u32 lo)
+{
+	return ((hi & 0xFFFFUL) << 16) | (lo & 0xFFFFUL);
+}
+
+static u32 read_interrupts(struct xdma_dev *xdev)
+{
+	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+
+	u32 lo;
+	u32 hi;
+
+    hi = read_register(&reg->user_int_request);
+	dbg_io("ioread32(0x%p) returned 0x%08x (user_int_request).\n", &reg->user_int_request, hi);
+	lo = read_register(&reg->channel_int_request);
+	dbg_io("ioread32(0x%p) returned 0x%08x (channel_int_request)\n", &reg->channel_int_request, lo);
+
+	return build_u32(hi, lo);
+}
+
+static inline void xdma_device_flag_clear(struct xdma_dev *xdev, unsigned int f)
+{
+	unsigned long flags;
+	xdev->flags &= ~f;
 }
 
 void *xdma_device_open(struct pci_dev *pdev)
@@ -389,5 +502,35 @@ void *xdma_device_open(struct pci_dev *pdev)
 
 	rv = enable_msi_msix(xdev);
 	if(rv < 0)
-		goto err_mask;
+		goto err_engines;
+
+	rv = irq_setup(xdev, pdev);
+	if(rv < 0)
+		goto err_msix;
+
+	channel_interrupts_enable(xdev, ~0);
+	read_interrupts(xdev);
+
+	*user_max = xdev->user_max;
+	*h2c_channel_max = xdev->h2c_channel_max;
+	*c2h_channel_max = xdev->c2h_channel_max;
+
+	xdma_device_flag_clear(xdev, XDEV_FLAG_OFFLINE);
+
+	return (void *) xdev;
+
+	err_msix:
+		disable_msi_msix(xdev, pdev);
+	err_engines:
+		remove_engines(xdev);
+	err_mask:
+		unmap_bars(xdev, pdev);
+	err_map:
+	if (xdev->got_regions)
+		pci_release_regions(pdev);
+	err_regions:
+		if (!xdev->regions_in_use)
+			pci_disable_device(pdev);
+	err_enable:
+		xdev_list_remove(xdev);
 }

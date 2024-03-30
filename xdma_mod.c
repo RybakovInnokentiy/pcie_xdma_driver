@@ -36,6 +36,20 @@ static irqreturn_t pcie_irq_handler(int irq, void *dev_id)
         return IRQ_HANDLED;
 }
 
+static void xpdev_free(struct xdma_pci_dev *xpdev)
+{
+        struct xdma_dev *xdev = xpdev->xdev;
+
+        pr_info("xpdev 0x%p, destroy_interfaces, xdev 0x%p.\n", xpdev, xdev);
+        xpdev_destroy_interfaces(xpdev);
+        xpdev->xdev = NULL;
+        pr_info("xpdev 0x%p, xdev 0x%p xdma_device_close.\n", xpdev, xdev);
+        xdma_device_close(xpdev->pdev, xdev);
+        xpdev_cnt--;
+
+        kfree(xpdev);
+}
+
 static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
         int rv = 0;
         struct xdma_pci_dev *xpdev = NULL;
@@ -47,9 +61,26 @@ static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
                 return -ENOMEM;
 
         hndl = xdma_device_open(pdev);
+        if(!hndl) {
+                rv = -EINVAL;
+                goto err_out;
+        }
 
+        xpdev->xdev = hndl;
+
+        rv = xpdev_create_interfaces(xpdev);
+        if(rv)
+                goto err_out;
+
+        
+        dev_set_drvdata(&pdev->dev, xpdev);
 
         return 0;
+        
+        err_out:
+                pr_err("pdev 0x%p, err %d.\n", pdev, rv);
+                xpdev_free(xpdev);
+                return rv;
 
 }
 

@@ -14,6 +14,7 @@
 #define XDMA_CTRL_POLL_MODE_WB			       (1UL << 26)
 #define XDMA_CTRL_STM_MODE_WB			       (1UL << 27)
 
+static void channel_interrupts_disable(struct xdma_dev *, u32);
 inline void write_register(u32, void *, unsigned long);
 inline u32 read_register(void *);
 static struct xdma_pci_dev *xpdev_alloc(struct pci_dev *);
@@ -32,6 +33,10 @@ static int engine_init_regs(struct xdma_engine *);
 static int probe_for_engine(struct xdma_dev *, enum dma_data_direction, int );
 static int probe_engines(struct xdma_dev *);
 static int enable_msi_msix(struct xdma_dev *, struct pci_dev *);
+static int irq_msi_setup(struct xdma_dev *, struct pci_dev *);
+static int irq_setup(struct xdma_dev *, struct pci_dev *);
+static void channel_interrupts_enable(struct xdma_dev *, u32);
+static u32 read_interrupts(struct xdma_dev *);
 void *xdma_device_open(const char*, struct pci_dev*, int*, int*, int*);
 
 #endif

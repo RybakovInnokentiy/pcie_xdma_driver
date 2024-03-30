@@ -64,6 +64,25 @@ struct xdma_descriptor {
 
 /* ******************************* 
 	*******************************/
+struct interrupt_regs {
+	u32 identifier;
+	u32 user_int_enable;
+	u32 user_int_enable_w1s;
+	u32 user_int_enable_w1c;
+	u32 channel_int_enable;
+	u32 channel_int_enable_w1s;
+	u32 channel_int_enable_w1c;
+	u32 reserved_1[9];	/* padding */
+
+	u32 user_int_request;
+	u32 channel_int_request;
+	u32 user_int_pending;
+	u32 channel_int_pending;
+	u32 reserved_2[12];	/* padding */
+
+	u32 user_msi_vector[8];
+	u32 channel_msi_vector[8];
+} __packed;
 
 struct engine_regs {
 	u32 identifier;
@@ -119,6 +138,7 @@ struct xdma_desc {
 	u32 next_hi;
 } __packed;
 
+
 struct xdma_engine {
 	struct xdma_dev *xdev;
 	char name[16];
@@ -151,6 +171,8 @@ struct xdma_dev {
 	void __iomem *bar[XDMA_BAR_NUM];
 	int user_bar_idx;
 	int config_bar_idx;
+	int regions_in_use;	/* flag if dev was in use during probe() */
+	int got_regions;	/* flag if probe() obtained the regions */
 
 	/* PCIe BAR managment */
 	int irq_count;
@@ -166,13 +188,28 @@ struct xdma_dev {
 
 };
 
+struct xdma_cdev {
+	unsigned long magic;
+	struct xdma_pci_dev *xpdev;
+	struct xdma_dev *xdev;
+	dev_t xdevno;
+	struct cdev cdev;
+	int bar;
+	unsigned long base;
+	struct xdma_engine *engine;
+	struct device *sys_device;
+};
+
 struct xdma_pci_dev {
 	struct pci_dev *pdev;
 	struct xdma_dev *xdev;
+	struct xdma_cdev xvc_cdev;
 	int major;
 	int user_max;
 	int c2h_channel_max;
 	int h2c_channel_max;
+
+	void *data;
 };
 
 static struct class* xdmadev_class = NULL;
