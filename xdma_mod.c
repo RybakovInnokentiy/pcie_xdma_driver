@@ -21,19 +21,27 @@
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Raitec");
 
-static const struct file_operations xdmadev_fops = {
-        .owner = THIS_MODULE,
-        .open  = xdmadev_open,
-        .release = xdmadev_release,
-        .read = xdmadev_read,
-        .unlocked_ioctl = xdmadev_ioctl,
-        .write = xdmadev_write
-};
-
-static irqreturn_t pcie_irq_handler(int irq, void *dev_id)
+void xdma_device_close(struct pci_dev *pdev, void *dev_hndl)
 {
-        printk("Interrupt is handled \n");
-        return IRQ_HANDLED;
+        struct xdma_dev *xdev = (struct xdma_dev *) dev_hndl;
+
+        dbg_init("pdev 0x%p, xdev, 0x%p.\n", pdev, dev_hndl);
+
+        if(!dev_hndl)
+                return;
+
+        dbg_sg("remove(dev = 0x%p) where pdev->dev.driver_data = 0x%p\n", pdev, xdev);
+        if(xdev->pdev != pdev) {
+                dbg_sg("pci_dev(0x%lx) != pdev(0x%lx)\n", (unsigned long)xdev->pdev, (unsigned long) pdev);
+        }
+
+        channel_interrupts_disable(xdev, ~0);
+        user_interrupts_disable(xdev, ~0);
+        read_interrupts(xdev);
+
+        disable_msi_msix(xdev, pdev);
+
+        remove_engines(xdev);
 }
 
 static void xpdev_free(struct xdma_pci_dev *xpdev)
@@ -72,7 +80,7 @@ static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
         if(rv)
                 goto err_out;
 
-        
+
         dev_set_drvdata(&pdev->dev, xpdev);
 
         return 0;

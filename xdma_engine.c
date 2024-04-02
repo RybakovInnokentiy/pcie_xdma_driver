@@ -8,6 +8,13 @@ static void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask)
 	write_register(mask, &reg->channel_int_enable_w1c, XDMA_OFS_INT_CTRL);
 }
 
+static void user_interrupts_disable(struct xdma_dev *xdev, u32 mask)
+{
+	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+
+	write_register(mask, &reg->user_int_enable_w1c, XDMA_OFS_INT_CTRL);
+}
+
 static irqreturn_t xdma_isr(int irq, void *dev_id)
 {
 	u32 ch_irq;
@@ -52,6 +59,103 @@ inline void write_register(u32 value, void *iomem, unsigned long off)
 inline u32 read_register(void *iomem)
 {
 	return ioread32(iomem);
+}
+
+static struct xdma_request_cb *xdma_request_alloc(unsigned int sdesc_nr)
+{
+	struct xdma_rquest_cb *req;
+	unsigned int size = sizeof(struct xdma_rquest_cb + sdesc_nr * sizeof(struct sw_desc));
+
+	req = kzalloc(size, GFP_KERNEL);
+	if(!req) {
+		req = vmalloc(size);
+		if(req)
+			memset(req, 0, size);
+	}
+	if(!req) {
+		pr_info("OOM, %u sw_desc, %u.\n", sdesc_nr, size);
+		return NULL;
+	}
+	return req;
+}
+
+
+static struct xdma_transfer *engine_start(struct xdma_engine *engine)
+{
+	struct xdma_transfer *transfer;
+	u32 w;
+
+	transfer = list_entry(engine->transfer_list.next, struct xdma_transfer, entry);
+	w = cpu_to_le32(PCI_DMA_L(transfer->desc_bus));
+	write_register(w, &engine->sgdma_regs->first_desc_lo, (unsigned long)(&engine->sgdma_regs->first_desc_lo) - (unsigned long)(&engine->sgdma_regs));
+	w = cpu_to_le32(PCI_DMA_H(transfer->desc_bus));
+	write_register(w, &engine->sgdma_regs->first_desc_hi, (unsigned long)(&engine->sgdma_regs->first_desc_hi) - (unsigned long)(&engine->sgdma_regs));
+
+}
+
+static void xdma_request_free(struct xdma_request_cb *req)
+{
+	if(((unsigned int)req) >= VMALLOC_START && ((unsigned int)req) < VMALLOC_END)
+		vfree(req);
+	else
+		kfree(req);
+}
+
+
+static struct xdma_request_cb *xdma_init_request(struct sg_table *sgt, u64 ep_addr)
+{
+	struct xdma_request_cb *req;
+	struct scatterlist *sg = sgt->sgl;
+	int max = sgt->nents;
+	int t, j = 0;
+
+
+	for (i = 0; i < max; i++, sg = sg_next(sg)) {
+		unsigned int len = sg_dma_len(sg);
+
+		if (unlikely(len > desc_blen_max))
+			extra += (len + desc_blen_max - 1) / desc_blen_max;
+	}
+
+	max += extra;
+
+	req = xdma_request_alloc(max);
+
+	if (!req)
+		return NULL;
+
+	req->sgt = sgt;
+	req->ep_addr = ep_addr;
+
+	for(i = 0, sg = sgt->sgl; i < sgt->nents; i++, sg = sg_next(sg)) {
+		unsigned int tlen =  sg_dma_len(sg);
+		dma_addr_t addr = sg_dma_address(sg);
+
+		req->total_len += tlen;
+
+		while(tlen) {
+			req->sdesc[j].addr = addr;
+			if(tlen > desc_blen_max) {
+				req->sdesc[j].len = desc_blen_max;
+				addr += desc_blen_max;
+				tlen -= desc_blen_max;
+			} else {
+				req->sdesc[j].len = tlen;
+				tlen = 0;
+			}
+			j++;
+		}
+	}
+
+	if(j > max) {
+		pr_err("Cannot transfer more than supported length %d\n", desc_blen_max);
+		xdma_request_free(req);
+		return NULL;
+	}
+	req->sw_desc_cnt = j;
+
+	return req;
+
 }
 
 static struct xdma_pci_dev *xpdev_alloc(struct pci_dev *pdev)
@@ -311,6 +415,64 @@ static int engine_init_regs(struct xdma_engine *engine)
 	return 0;
 }
 
+static int engine_destroy(struct xdma_dev *xdev, struct xdma_engine *engine)
+{
+	if(!xdev) {
+		pr_err("Invalid xdev\n");
+		return -EINVAL;
+	}
+
+	if(!engine) {
+		pr_err("dma engine NULL\n");
+		return -EINVAL;
+	}
+
+	dbg_sg("Shutting down engine %s%d\n", engine->name, engine->channel);
+
+	/* Disable interrupts to stop processing new events during shutdown */
+	write_register(0x0, &engine->regs->interrupt_enable_mask, (unsigned long)(&engine->regs->interrupt_enable_mask) - (unsigned long)(&engine->regs));
+
+	engine_free_resource(engine);
+
+	memset(engine, 0, sizeof(struct xdma_engine));
+
+	return 0;
+}
+
+static void remove_engines(struct xdma_dev *xdev)
+{
+	struct xdma_engine *engine;
+	int i;
+	int rv;
+
+	if(!xdev) {
+		pr_err("Invalid xdev \n");
+		return;
+	}
+
+	for(i = 0; i < xdev->h2c_channel_max; i++) {
+		engine = &xdev->engine_h2c[i];
+		if(engine->magic == MAGIC_ENGINE) {
+			dbg_sg("Remove %s, %d", engine->name, i);
+			rv = engine_destroy(xdev, engine);
+			if(rv < 0)
+				pr_err("Failed to destroy H2C engine %d \n", i);
+			dbg_sg("%s, %d removed", engine->name, i);
+		}
+	}
+
+	for(i = 0; i < xdev->c2h_channel_max; i++) {
+		engine = &xdev->engine_c2h[i];
+		if(engine->magic == MAGIC_ENGINE) {
+			dbg_sg("Remove %s, %d", engine->name, i);
+			rv = engine_destroy(xdev, engine);
+			if(rv < 0)
+				pr_err("Failed to destroy C2H engine %d \n", i);
+			dbg_sg("%s, %d removed", engine->name, i);
+		}
+	}
+}
+
 static int probe_for_engine(struct xdma_dev *xdev, enum dma_data_direction dir, int channel)
 {
 	struct engine_regs *regs;
@@ -369,6 +531,14 @@ static int probe_engines(struct xdma_dev *xdev)
 	xdev->c2h_channel_max = i;
 
 	return 0
+}
+
+static void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
+{
+	if (xdev->msi_enabled) {
+		pci_disable_msi(pdev);
+		xdev->msi_enabled = 0;
+	}
 }
 
 static int enable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
@@ -532,5 +702,5 @@ void *xdma_device_open(struct pci_dev *pdev)
 		if (!xdev->regions_in_use)
 			pci_disable_device(pdev);
 	err_enable:
-		xdev_list_remove(xdev);
+		return NULL;
 }

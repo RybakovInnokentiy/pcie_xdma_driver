@@ -21,6 +21,15 @@ static const struct file_operations sgdma_fops = {
 	.read = char_sgdma_read,
 };
 
+enum xpdev_flags_bits {
+	XDF_CDEV_USER,
+	XDF_CDEV_CTRL,
+	XDF_CDEV_XVC,
+	XDF_CDEV_EVENT,
+	XDF_CDEV_SG,
+	XDF_CDEV_BYPASS,
+};
+
 enum cdev_type {
 	CHAR_USER,
 	CHAR_CTRL,
@@ -33,14 +42,39 @@ enum cdev_type {
 	CHAR_BYPASS,
 };
 
+static const char * const devnode_names[] = {
+	XDMA_NODE_NAME "%d_user",
+	XDMA_NODE_NAME "%d_control",
+	XDMA_NODE_NAME "%d_xvc",
+	XDMA_NODE_NAME "%d_events_%d",
+	XDMA_NODE_NAME "%d_h2c_%d",
+	XDMA_NODE_NAME "%d_c2h_%d",
+	XDMA_NODE_NAME "%d_bypass_h2c_%d",
+	XDMA_NODE_NAME "%d_bypass_c2h_%d",
+	XDMA_NODE_NAME "%d_bypass",
+};
+
+
 static struct class *g_xdma_class;
 
+
+int char_open(struct inode *inode, struct file *file);
+int char_close(struct inode *inode, struct file *file);
+
+ssize_t xdma_xfer_submit(void *dev_hndl, int channel, bool write, u64 ep_addr, struct sg_table *sgt, bool dma_mapped, int timeout_ms);
+static int check_transfer_align(struct xdma_engine *engine, const char __user *buf, size_t count, loff_t pos, int sync);
+static ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write);
+int xcdev_check(const char *fname, struct xdma_cdev *xcdev, bool check_engine);
+static inline void xpdev_flag_set(struct xdma_pci_dev *xpdev, enum xpdev_flags_bits fbit);
+static inline int xpdev_flag_test(struct xdma_pci_dev *xpdev, enum xpdev_flags_bits fbit);
 void xdma_cdev_cleanup(void);
 int xdma_cdev_init(void);
 int xpdev_create_interfaces(struct xdma_pci_dev *xpdev);
 static int config_kobject(struct xdma_cdev *xcdev, enum cdev_type type);
 void cdev_ctrl_init(struct xdma_cdev *xcdev);
 void cdev_sgdma_init(struct xdma_cdev *xcdev);
+static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type);
+static int destroy_xcdev(struct xdma_cdev *cdev);
 static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int bar, struct xdma_engine *engine, enum cdev_type type)
 void xpdev_destroy_interfaces(struct xdma_pci_dev *xpdev);
 

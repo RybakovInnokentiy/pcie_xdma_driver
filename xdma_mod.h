@@ -1,6 +1,8 @@
 #ifndef __XDMA_MOD_H
 #define __XDMA_MOD_H
 
+#define pr_fmt(fmt)     KBUILD_MODNAME ":%s: " fmt, __func__
+
 #define DRV_NAME                "xdma"
 #define VENDOR_ID                0x10EE
 #define DEVICE_ID                0x7012
@@ -39,6 +41,8 @@
 #define XDMA_ENG_IRQ_NUM	(1)
 #define XDMA_MAX_ADJ_BLOCK_SIZE	0x40
 #define XDMA_PAGE_SIZE		0x1000
+
+#define XFER_FLAG_NEED_UNMAP		0x1
 
 /* ******************************* 
 	*******************************/
@@ -161,6 +165,8 @@ struct xdma_engine {
 	u32 interrupt_enable_mask_value;
 	u32 irq_bitmask;
 
+	u8 running;
+
 };
 
 struct xdma_dev {
@@ -192,8 +198,8 @@ struct xdma_cdev {
 	unsigned long magic;
 	struct xdma_pci_dev *xpdev;
 	struct xdma_dev *xdev;
-	dev_t xdevno;
 	struct cdev cdev;
+	dev_t xdevno;
 	int bar;
 	unsigned long base;
 	struct xdma_engine *engine;
@@ -203,7 +209,9 @@ struct xdma_cdev {
 struct xdma_pci_dev {
 	struct pci_dev *pdev;
 	struct xdma_dev *xdev;
-	struct xdma_cdev xvc_cdev;
+	struct xdma_cdev ctrl_cdev;
+	struct xdma_cdev sgdma_c2h_cdev[XDMA_CHANNEL_NUM_MAX];
+	struct xdma_cdev sgdma_h2c_cdev[XDMA_CHANNEL_NUM_MAX]; 
 	int major;
 	int user_max;
 	int c2h_channel_max;
@@ -211,6 +219,69 @@ struct xdma_pci_dev {
 
 	void *data;
 };
+
+struct xdma_transfer {
+	struct list_head entry;
+	struct xdma_desc *desc_virt;
+	dma_addr_t res_bus;		/* bus addr for result descriptors */
+	dma_addr_t desc_bus;		/* bus addr of the first descriptor */
+	enum dma_data_direction dir;
+	struct sg_table *sgt;
+
+	int desc_num;
+	int last_in_request;
+	unsigned int flags;
+};
+
+struct sw_desc {
+	dma_addr_t addr;
+	unsigned int len;
+};
+
+struct xdma_request_cb {
+	struct sg_table *sgt;
+	u64 ep_addr;
+	unsigned int aperture;
+
+	unsigned int total_len;
+	unsigned int offset;
+
+	struct scatterlist *sg;
+	unsigned int sg_idx;
+	unsigned int sg_offset;
+
+	struct xdma_transfer tfer[2];
+
+	struct xdma_io_cb *cb;
+
+	unsigned int sw_desc_idx;
+	unsigned int sw_desc_cnt;
+	struct sw_desc sdec[0];
+};
+
+struct xdma_io_cb {
+	void __user *buf;
+	size_t len;
+	void *private;
+	unsigned int pages_nr;
+	struct sg_table sgt;
+	struct page **pages;
+	/** total data size */
+	unsigned int count;
+	/** MM only, DDR/BRAM memory addr */
+	u64 ep_addr;
+	/** write: if write to the device */
+	struct xdma_request_cb *req;
+	u8 write;
+	void (*io_done)(unsigned long cb_hndl, int err);
+};
+
+struct config_regs {
+	u32 identifier;
+	u32 reserved_1[4];
+	u32 msi_enable;
+};
+
 
 static struct class* xdmadev_class = NULL;
 static int dev_major = 0;
