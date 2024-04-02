@@ -5,7 +5,22 @@
 #define XDMA_MINOR_BASE (0)
 #define XDMA_MINOR_COUNT (255)
 
-struct const struct file_operations ctrl_fops = {
+
+/* For SGDMA file operations */
+static int char_sgdma_open(struct inode *inode, struct file *file);
+static int char_sgdma_close(struct inode *inode, struct file *file);
+static ssize_t char_sgdma_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
+static ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count, loff_t *pos);
+static ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write);
+
+/* For CTRL file operations */
+int char_open(struct inode *inode, struct file *file);
+int char_close(struct inode *inode, struct file *file);
+static ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *pos);
+static ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
+
+
+static const struct file_operations ctrl_fops = {
 	.owner = THIS_MODULE,
 	.open = char_open,
 	.release = char_close,
@@ -15,7 +30,7 @@ struct const struct file_operations ctrl_fops = {
 
 static const struct file_operations sgdma_fops = {
 	.owner = THIS_MODULE,
-	.open = char_sgmda_open,
+	.open = char_sgdma_open,
 	.release = char_sgdma_close,
 	.write = char_sgdma_write,
 	.read = char_sgdma_read,
@@ -57,13 +72,7 @@ static const char * const devnode_names[] = {
 
 static struct class *g_xdma_class;
 
-
-int char_open(struct inode *inode, struct file *file);
-int char_close(struct inode *inode, struct file *file);
-
-ssize_t xdma_xfer_submit(void *dev_hndl, int channel, bool write, u64 ep_addr, struct sg_table *sgt, bool dma_mapped, int timeout_ms);
 static int check_transfer_align(struct xdma_engine *engine, const char __user *buf, size_t count, loff_t pos, int sync);
-static ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write);
 int xcdev_check(const char *fname, struct xdma_cdev *xcdev, bool check_engine);
 static inline void xpdev_flag_set(struct xdma_pci_dev *xpdev, enum xpdev_flags_bits fbit);
 static inline int xpdev_flag_test(struct xdma_pci_dev *xpdev, enum xpdev_flags_bits fbit);

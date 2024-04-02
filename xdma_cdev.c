@@ -48,6 +48,311 @@ static int check_transfer_align(struct xdma_engine *engine, const char __user *b
 	return 0;
 }
 
+static int xdma_desc_control_set(struct xdma_desc *first, u32 control_field)
+{
+	u32 control = le32_to_cpu(first->control) & ~(LS_BYTE_MASK);
+
+	if(control_field & ~(LS_BYTE_MASK)) {
+		pr_err("Invalid control field \n");
+		return -EINVAL;
+	}
+
+	control |= control_field;
+
+	first->control = cpu_to_le32(control);
+	return 0;
+}
+
+static u32 xdma_get_next_adj(unsigned int remaining, u32 next_lo)
+{
+	unsigned int next_index;
+
+	if(remaining <= 1)
+		return 0;
+
+	next_index = ((next_lo & (XDMA_PAGE_SIZE - 1)) >> 5) % XDMA_MAX_ADJ_BLOCK_SIZE;
+
+	return min(XDMA_MAX_ADJ_BLOCK_SIZE - next_index - 1, remaining - 1);
+}
+
+static void xdma_desc_adjacent(struct xdma_desc *desc, u32 next_adjacent)
+{
+	u32 control = le32_to_cpu(desc->control) & 0x0000f0ffUL;
+
+	control |= 0xAD4B0000UL | (next_adjacent << 8);
+
+	desc->control = cpu_to_le32(control);
+}
+
+static int transfer_desc_init(struct xdma_transfer *transfer, int count)
+{
+	struct xdma_desc *desc_virt = transfer->desc_virt;
+	dma_addr_t desc_bus = transfer->desc_bus;
+	int i;
+
+	for(i = 0; i < count - 1; i++) {
+
+		desc_bus += sizeof(struct xdma_desc);
+
+		desc_virt[i].next_lo = cpu_to_le32(PCI_DMA_L(desc_bus));
+		desc_virt[i].next_hi = cpu_to_le32(PCI_DMA_H(desc_bus));
+		desc_virt[i].bytes = cpu_to_le32(0);
+
+		desc_virt[i].control = cpu_to_le32(DESC_MAGIC);
+	}
+
+	desc_virt[i].next_lo = cpu_to_le32(PCI_DMA_L(desc_bus));
+	desc_virt[i].next_hi = cpu_to_le32(PCI_DMA_H(desc_bus));
+	desc_virt[i].bytes = cpu_to_le32(0);
+	desc_virt[i].control = cpu_to_le32(DESC_MAGIC);
+
+	return 0;
+}
+
+static void xdma_desc_set(struct xdma_desc *desc, dma_addr_t rc_bus_addr, u64 ep_addr, int len, int dir)
+{
+	desc->bytes = cpu_to_le32(len);
+	if(dir == DMA_TO_DEVICE){
+		desc->src_addr_lo = cpu_to_le32(PCI_DMA_L(rc_bus_addr));
+		desc->src_addr_hi = cpu_to_le32(PCI_DMA_H(rc_bus_addr));
+		desc->dst_addr_lo = cpu_to_le32(PCI_DMA_L(ep_addr));
+		desc->dst_addr_hi = cpu_to_le32(PCI_DMA_H(ep_addr));	
+	} else {
+		desc->src_addr_lo = cpu_to_le32(PCI_DMA_L(ep_addr));
+		desc->src_addr_hi = cpu_to_le32(PCI_DMA_H(ep_addr));
+		desc->dst_addr_lo = cpu_to_le32(PCI_DMA_L(rc_bus_addr));
+		desc->dst_addr_hi = cpu_to_le32(PCI_DMA_H(rc_bus_addr));
+	}
+}
+
+static int transfer_build(struct xdma_engine *engine, struct xdma_request_cb *req, struct xdma_transfer *xfer, unsigned int desc_max)
+{
+	struct sw_desc *sdesc = &(req->sdesc[req->sw_desc_idx]);
+	int i = 0;
+	int j = 0;
+	dma_addr_t bus = xfer->res_bus;
+
+	for(; i < desc_max; i++, j++, sdesc++) {
+		xdma_desc_set(xfer->desc_virt + j, sdesc->addr, req->ep_addr, sdesc->len, xfer->dir);
+
+		xfer->len += sdesc->len;
+
+		if(!engine->non_incr_addr)
+			req->ep_addr += sdesc->len;
+
+	}
+
+	req->sw_desc_idx += desc_max;
+	return 0;
+}
+
+static int transfer_abort(struct xdma_engine *engine, struct xdma_transfer *transfer)
+{
+	struct xdma_transfer *head;
+
+	head = list_entry(engine->transfer_list.next, struct xdma_transfer, entry);
+	if(head == transfer)
+		list_del(engine->transfer_list.next);
+	else
+		pr_info("engine %s, transfer 0x%p NOT found, 0x%p.\n", engine->name, transfer, head);
+
+	if (transfer->state == TRANSFER_STATE_SUBMITTED)
+		transfer->state = TRANSFER_STATE_ABORTED;
+
+	return 0;
+}
+
+static int transfer_init(struct xdma_engine *engine, struct xdma_request_cb *req, struct xdma_transfer *xfer)
+{
+	unsigned int desc_max = min_t(unsigned int, req->sw_desc_cnt - req->sw_desc_idx, engine->desc_max);
+
+	int i = 0;
+	int last = 0;
+	u32 control;
+	unsigned long flags;
+
+	memset(xfer, 0, sizeof(*xfer));
+
+	xfer->dir = engine->dir;
+	xfer->desc_virt = engine->desc + engine->desc_idx;
+	xfer->desc_bus = engine->desc_bus + (sizeof(struct xdma_desc) * engine->desc_idx);
+	xfer->desc_index = engine->desc_idx;
+
+	if((engine->desc_idx + desc_max) >= engine->desc_max)
+		desc_max = engine->desc_max - engine->desc_idx;
+
+	transfer_desc_init(xfer, desc_max);
+
+	transfer_build(engine, req, xfer, desc_max);
+
+	last = desc_max - 1;
+
+	control = XDMA_DESC_STOPPED;
+	control |= XDMA_DESC_EOP;
+	control |= XDMA_DESC_COMPLETED;
+	xdma_desc_control_set(xfer->desc_virt + last, control);
+
+	xfer->desc_num = desc_max;
+	engine->desc_idx = (engine->desc_idx + desc_max) % engine->desc_max;
+	engine->desc_used += desc_max;
+
+	for(i = 0; i < xfer->desc_num; i++) {
+		u32 next_adj = xdma_get_next_adj(xfer->desc_num - i - 1, (xfer->desc_virt + i)->next_lo);
+		xdma_desc_adjacent(xfer->desc_virt + i, next_adj);
+	}
+
+	return 0;
+}
+
+static int engine_status_read(struct xdma_engine *engine, bool clear, bool dump)
+{
+	int rv = 0;
+
+	if(!engine) {
+		pr_err("dma engine NULL\n");
+		return -EINVAL;
+	}
+
+	if (clear)
+		engine->status = read_register(&engine->regs->status_rc);
+	else
+		engine->status = read_register(&engine->regs->status);
+
+	return rv;
+}
+
+static int engine_start_mode_config(struct xdma_engine *engine)
+{
+	u32 w;
+
+	w = (u32)XDMA_CTRL_RUN_STOP;
+	w |= (u32)XDMA_CTRL_IE_READ_ERROR;
+	w |= (u32)XDMA_CTRL_IE_DESC_ERROR;
+	w |= (u32)XDMA_CTRL_IE_DESC_ALIGN_MISMATCH;
+	w |= (u32)XDMA_CTRL_IE_MAGIC_STOPPED;
+	w |= (u32)XDMA_CTRL_IE_DESC_STOPPED;
+	w |= (u32)XDMA_CTRL_IE_DESC_COMPLETED;
+
+	if(engine->non_incr_addr)
+		w |= (u32)XDMA_CTRL_NON_INCR_ADDR;
+
+	write_register(w, &engine->regs->control, (unsigned long)(&engine->regs->control) - (unsigned long)(&engine->regs));
+
+	w = read_register(&engine->regs->status);
+	dbg_tfr("ioread32(0x%p) = 0x%08x (dummy read flushes writes).\n", &engine->regs->status, w);
+
+	return 0;
+}
+
+static int xdma_engine_stop(struct xdma_engine *engine)
+{
+	u32 w;
+
+	w = 0;
+	w |= (u32)XDMA_CTRL_IE_DESC_ALIGN_MISMATCH;
+	w |= (u32)XDMA_CTRL_IE_MAGIC_STOPPED;
+	w |= (u32)XDMA_CTRL_IE_READ_ERROR;
+	w |= (u32)XDMA_CTRL_IE_DESC_ERROR;
+	w |= (u32)XDMA_CTRL_IE_DESC_STOPPED;
+	w |= (u32)XDMA_CTRL_IE_DESC_COMPLETED;
+
+	write_register(w, &engine->regs->control, (unsigned long)(&engine->regs->control) - (unsigned long)(&engine->regs));
+
+	engine->running = 0;
+
+	return 0;
+}
+
+static struct xdma_transfer *engine_start(struct xdma_engine *engine)
+{
+	struct xdma_transfer *transfer;
+	u32 w, next_adj;
+	int rv;
+
+	if(list_empty(&engine->transfer_list)) {
+		pr_debug("%s engine transfer queue must not be empty");
+		return NULL;
+	}
+
+	transfer = list_entry(engine->tranfer_list.next, struct xdma_tranfer, entry);
+
+	if(!transfer) {
+		pr_debug("%s queued transfer must not be empty \n", engine->name);
+		return NULL;
+	}
+
+	engine->shutdown = ENGINE_SHUTDOWN_NONE;
+	engine->desc_dequeued = 0;
+
+	w = cpu_to_le32(PCI_DMA_L(transfer->desc_bus));
+	write_register(w, &engine->sgdma_regs->first_desc_lo, (unsigned long)(&engine->sgdma_regs->first_desc_lo) - (unsigned long)(&engine->sgdma_regs));
+
+	w = cpu_to_le32(PCI_DMA_H(transfer->desc_bus));
+	write_register(w, &engine->sgdma_regs->first_desc_hi, (unsigned long)(&engine->sgdma_regs->first_desc_hi) - (unsigned long)(&engine->sgdma_regs));
+
+	next_adj = xdma_get_next_adj(transfer->desc_adjacent, cpu_to_le32(PCI_DMA_L(transfer->desc_bus)));
+
+	write_register(next_adj, &engine->sgdma_regs->first_desc_adjacent, (unsigned long)(&engine->sgdma_regs->first_desc_adjacent) - (unsigned long)(&engine->sgdma_regs));
+
+	rv = engine_start_mode_config(engine);
+	if(rv < 0) {
+		pr_err("Failed to start engine mode config\n");
+		return NULL
+	}
+
+	rv = engine_status_read(engine, 0, 0);
+	if(rv < 0) {
+		pr_err("Failed to read engine status");
+		return NULL;
+	}
+
+	engine->running = 1;
+
+	return transfer;
+
+}
+
+static int transfer_queue(struct xdma_engine *engine, struct xdma_transfer *transfer)
+{
+	int rv = 0;
+	struct xdma_transfer *transfer_started;
+	struct xdma_dev *xdev;
+	unsigned long flags;
+
+	xdev = engine->xdev;
+
+	transfer->state = TRANSFER_STATE_SUBMITTED;
+	list_add_tail(&transfer->entry, &engine->transfer_list);
+
+	if(!engine->running) {
+		transfer_started = engine_start(engine);
+		if(!transfer_started){
+			pr_err("Failed to start dma engine\n");
+			goto shutdown;
+		}
+		dbg_tfr("transfer=0x%p started %s engine with transfer 0x%p.\n", transfer, engine->name, transfer_started);
+	} else {
+		dbg_tfr("transfer=0x%p queued, with %s engine running.\n", transfer, engine->name);
+	}
+
+shutdown:
+	return rv;
+}
+
+static void transfer_destroy(struct xdma_dev *xdev, struct xdma_transfer *xfer)
+{
+	memset(desc_virt, 0, count * sizeof(struct xdma_desc));
+
+	if(xfer->last_in_request && (xfer->flags & XFER_FLAG_NEED_UNMAP)) {
+		struct sg_table *sgt = xfer->sgt;
+
+		if(sgt->nents) {
+			dma_unmap_sg(&xdev->pdev->dev, sgt->sgl, sgt->nents, xfer->dir);
+			sgt->nents = 0;
+		}
+	}
+}
+
 ssize_t xdma_xfer_submit(void *dev_hndl, int channel, bool write, u64 ep_addr, struct sg_table *sgt, bool dma_mapped, int timeout_ms)
 {
 	struct xdma_dev *xdev = (struct xdma_dev *) dev_hndl;

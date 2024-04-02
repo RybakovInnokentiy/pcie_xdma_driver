@@ -3,9 +3,9 @@
 
 #define pr_fmt(fmt)     KBUILD_MODNAME ":%s: " fmt, __func__
 
-#define DRV_NAME                "xdma"
-#define VENDOR_ID                0x10EE
-#define DEVICE_ID                0x7012
+#define DRV_NAME                  "xdma"
+#define VENDOR_ID                 0x10EE
+#define DEVICE_ID                 0x7012
 
 #define H2C_CHANNEL_REG           0x00000000
 #define C2H_CHANNEL_REG           0x00001000 
@@ -38,11 +38,18 @@
 
 #define XDMA_ENGINE_XFER_MAX_DESC 0x800
 
-#define XDMA_ENG_IRQ_NUM	(1)
-#define XDMA_MAX_ADJ_BLOCK_SIZE	0x40
-#define XDMA_PAGE_SIZE		0x1000
+#define XDMA_ENG_IRQ_NUM		  (1)
+#define XDMA_MAX_ADJ_BLOCK_SIZE	  0x40
+#define XDMA_PAGE_SIZE			  0x1000
 
-#define XFER_FLAG_NEED_UNMAP		0x1
+#define XFER_FLAG_NEED_UNMAP	  0x1
+#define XDMA_DESC_STOPPED		  (1UL << 0)
+#define XDMA_DESC_COMPLETED		  (1UL << 1)
+#define XDMA_DESC_EOP			  (1UL << 4)
+
+#define DESC_MAGIC 0xAD4B0000UL
+
+#define LS_BYTE_MASK 		      0x000000FFUL
 
 /* ******************************* 
 	*******************************/
@@ -68,6 +75,21 @@ struct xdma_descriptor {
 
 /* ******************************* 
 	*******************************/
+
+enum transfer_state {
+	TRANSFER_STATE_NEW = 0,
+	TRANSFER_STATE_SUBMITTED,
+	TRANSFER_STATE_COMPLETED,
+	TRANSFER_STATE_FAILED,
+	TRANSFER_STATE_ABORTED
+};
+
+enum shutdown_state {
+	ENGINE_SHUTDOWN_NONE = 0,	/* No shutdown in progress */
+	ENGINE_SHUTDOWN_REQUEST = 1,	/* engine requested to shutdown */
+	ENGINE_SHUTDOWN_IDLE = 2	/* engine has shutdown and is idle */
+};
+
 struct interrupt_regs {
 	u32 identifier;
 	u32 user_int_enable;
@@ -157,7 +179,11 @@ struct xdma_engine {
 	struct xdma_desc *desc;
 	int desc_idx;
 	int desc_used;
-	u32 desc_max;
+
+	int max_extra_adj;	/* descriptor prefetch capability */
+	int desc_dequeued;	/* num descriptors of completed transfers */
+	u32 desc_max;		/* max # descriptors per xfer */
+	u32 status;		/* last known status of device */
 
 	struct work_struct work;
 
@@ -166,7 +192,8 @@ struct xdma_engine {
 	u32 irq_bitmask;
 
 	u8 running;
-
+	enum shutdown_state shutdown;
+	u8 non_incr_addr;
 };
 
 struct xdma_dev {
@@ -225,11 +252,17 @@ struct xdma_transfer {
 	struct xdma_desc *desc_virt;
 	dma_addr_t res_bus;		/* bus addr for result descriptors */
 	dma_addr_t desc_bus;		/* bus addr of the first descriptor */
+	int desc_adjacent;		/* adjacent descriptors at desc_bus */
+	int desc_num;			/* number of descriptors in transfer */
+	int desc_index;			/* index for 1st desc. in transfer */
+	int desc_cmpl;			/* completed descriptors */
+	int desc_cmpl_th;		/* completed descriptor threshold */
 	enum dma_data_direction dir;
 	struct sg_table *sgt;
+	enum transfer_state state;
 
-	int desc_num;
 	int last_in_request;
+
 	unsigned int flags;
 };
 

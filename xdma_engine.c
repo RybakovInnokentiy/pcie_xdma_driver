@@ -1,5 +1,18 @@
 #include "xdma_engine.h"
 
+unsigned int desc_blen_max = XDMA_DESC_BLEN_MAX;
+
+
+inline void write_register(u32 value, void *iomem, unsigned long off)
+{
+	iowrite32(value, iomem);
+}
+
+inline u32 read_register(void *iomem)
+{
+	return ioread32(iomem);
+}
+
 
 static void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask)
 {
@@ -49,16 +62,6 @@ static irqreturn_t xdma_isr(int irq, void *dev_id)
 	/*Continue of handler */
 	xdev->irq_count++;
 	return IRQ_HANDLED;
-}
-
-inline void write_register(u32 value, void *iomem, unsigned long off)
-{
-	iowrite32(value, iomem);
-}
-
-inline u32 read_register(void *iomem)
-{
-	return ioread32(iomem);
 }
 
 static struct xdma_request_cb *xdma_request_alloc(unsigned int sdesc_nr)
