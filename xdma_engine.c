@@ -1,10 +1,9 @@
 #include "xdma_engine.h"
 #include "xdma_cdev.h"
 
-unsigned int desc_blen_max = XDMA_DESC_BLEN_MAX;
+static unsigned int desc_blen_max = XDMA_DESC_BLEN_MAX;
 
 
-static struct xdma_pci_dev *xpdev_alloc(struct pci_dev *);
 static struct xdma_dev *alloc_dev_instance(struct pci_dev *);
 
 static void unmap_bars(struct xdma_dev *, struct pci_dev *);
@@ -18,15 +17,12 @@ static int engine_alloc_resource(struct xdma_engine *engine);
 static void engine_alignments(struct xdma_engine *engine);
 static int engine_init_regs(struct xdma_engine *engine);
 static int engine_destroy(struct xdma_dev *xdev, struct xdma_engine *engine);
-static void remove_engines(struct xdma_dev *xdev);
 static int probe_for_engine(struct xdma_dev *, enum dma_data_direction, int );
 static int probe_engines(struct xdma_dev *);
 static int enable_msi_msix(struct xdma_dev *, struct pci_dev *);
-static void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev);
 static int irq_msi_setup(struct xdma_dev *, struct pci_dev *);
 static int irq_setup(struct xdma_dev *, struct pci_dev *);
 static void channel_interrupts_enable(struct xdma_dev *, u32);
-static u32 read_interrupts(struct xdma_dev *);
 
 static int transfer_abort(struct xdma_engine *engine, struct xdma_transfer *transfer);
 static struct xdma_request_cb *xdma_request_alloc(unsigned int sdesc_nr);
@@ -36,7 +32,6 @@ static void xdma_desc_set(struct xdma_desc *desc, dma_addr_t rc_bus_addr, u64 ep
 static int transfer_build(struct xdma_engine *engine, struct xdma_request_cb *req, struct xdma_transfer *xfer, unsigned int desc_max);
 static int transfer_desc_init(struct xdma_transfer *transfer, int count);
 static void xdma_desc_adjacent(struct xdma_desc *desc, u32 next_adjacent);
-static u32 xdma_get_next_adj(unsigned int remaining, u32 next_lo);
 static int xdma_desc_control_set(struct xdma_desc *first, u32 control_field);
 static int transfer_init(struct xdma_engine *engine, struct xdma_request_cb *req, struct xdma_transfer *xfer);
 
@@ -52,14 +47,14 @@ inline u32 read_register(void *iomem)
 }
 
 
-static void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask)
+void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask)
 {
 	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
 
 	write_register(mask, &reg->channel_int_enable_w1c, XDMA_OFS_INT_CTRL);
 }
 
-static void user_interrupts_disable(struct xdma_dev *xdev, u32 mask)
+void user_interrupts_disable(struct xdma_dev *xdev, u32 mask)
 {
 	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
 
@@ -311,7 +306,7 @@ struct xdma_request_cb *xdma_init_request(struct sg_table *sgt, u64 ep_addr)
 
 }
 
-static struct xdma_pci_dev *xpdev_alloc(struct pci_dev *pdev)
+struct xdma_pci_dev *xpdev_alloc(struct pci_dev *pdev)
 {
         struct xdma_pci_dev *xpdev = kmalloc(sizeof(*xpdev), GFP_KERNEL);
         if(!xpdev)
@@ -589,7 +584,7 @@ static int engine_destroy(struct xdma_dev *xdev, struct xdma_engine *engine)
 	return 0;
 }
 
-static void remove_engines(struct xdma_dev *xdev)
+void remove_engines(struct xdma_dev *xdev)
 {
 	struct xdma_engine *engine;
 	int i;
@@ -683,7 +678,7 @@ static int probe_engines(struct xdma_dev *xdev)
 	return 0;
 }
 
-static void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
+void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
 {
 	if (xdev->msi_enabled) {
 		pci_disable_msi(pdev);
@@ -713,6 +708,18 @@ static int enable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
 
 	return rv;
 
+}
+
+u32 xdma_get_next_adj(unsigned int remaining, u32 next_lo)
+{
+	unsigned int next_index;
+
+	if(remaining <= 1)
+		return 0;
+
+	next_index = ((next_lo & (XDMA_PAGE_SIZE - 1)) >> 5) % XDMA_MAX_ADJ_BLOCK_SIZE;
+
+	return min(XDMA_MAX_ADJ_BLOCK_SIZE - next_index - 1, remaining - 1);
 }
 
 static int irq_msi_setup(struct xdma_dev *xdev, struct pci_dev *pdev)
@@ -758,7 +765,7 @@ static inline u32 build_u32(u32 hi, u32 lo)
 	return ((hi & 0xFFFFUL) << 16) | (lo & 0xFFFFUL);
 }
 
-static u32 read_interrupts(struct xdma_dev *xdev)
+u32 read_interrupts(struct xdma_dev *xdev)
 {
 	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
 

@@ -71,17 +71,6 @@ static int xdma_desc_control_set(struct xdma_desc *first, u32 control_field)
 	return 0;
 }
 
-static u32 xdma_get_next_adj(unsigned int remaining, u32 next_lo)
-{
-	unsigned int next_index;
-
-	if(remaining <= 1)
-		return 0;
-
-	next_index = ((next_lo & (XDMA_PAGE_SIZE - 1)) >> 5) % XDMA_MAX_ADJ_BLOCK_SIZE;
-
-	return min(XDMA_MAX_ADJ_BLOCK_SIZE - next_index - 1, remaining - 1);
-}
 
 static void xdma_desc_adjacent(struct xdma_desc *desc, u32 next_adjacent)
 {
@@ -580,7 +569,7 @@ ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count, loff_
 
 int xdma_cdev_init(void)
 {
-	g_xdma_class = class_create(THIS_MODULE, XDMA_NODE_NAME);
+	g_xdma_class = class_create(XDMA_NODE_NAME);
 
 	if(IS_ERR(g_xdma_class)) {
 		dbg_init(XDMA_NODE_NAME ": failed to create class");
@@ -643,7 +632,7 @@ static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type)
 	xcdev->sys_device = device_create(g_xdma_class, &xdev->pdev->dev, xcdev->cdevno, NULL, devnode_names[type], xdev->idx, last_param);
 
 	if(!xcdev->sys_device) {
-		pr_err("device create(%s) failed \n", devnode_names[types]);
+		pr_err("device create(%s) failed \n", devnode_names[type]);
 		return -1;
 	}
 
@@ -771,7 +760,7 @@ int xpdev_create_interfaces(struct xdma_pci_dev *xpdev)
 	xpdev_flag_set(xpdev, XDF_CDEV_CTRL);
 
 	for(i = 0; i < xpdev->h2c_channel_max; i++) {
-		engine = &engine_h2c[i];
+		engine = &xdev->engine_h2c[i];
 
 		if(engine->magic != MAGIC_ENGINE)
 			continue;
@@ -785,7 +774,7 @@ int xpdev_create_interfaces(struct xdma_pci_dev *xpdev)
 	}
 
 	for(i = 0; i < xpdev->c2h_channel_max; i++) {
-		engine = &engine_c2h[i];
+		engine = &xdev->engine_c2h[i];
 
 		if(engine->magic != MAGIC_ENGINE)
 			continue;

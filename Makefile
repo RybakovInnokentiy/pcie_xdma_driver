@@ -2,7 +2,7 @@ CURRENT = $(shell uname -r)
 KDIR = /lib/modules/$(CURRENT)/build
 PWD = $(shell pwd)
 DEST = /lib/modules/$(CURRENT)/misc
-TARGET = xdma_mod
+TARGET = xdma_driver
 obj-m := $(TARGET).o 
 $(TARGET)-objs := xdma_mod.o xdma_engine.o xdma_cdev.o 
 

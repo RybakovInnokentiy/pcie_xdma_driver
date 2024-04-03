@@ -244,7 +244,7 @@ struct xdma_cdev {
 	struct xdma_pci_dev *xpdev;
 	struct xdma_dev *xdev;
 	struct cdev cdev;
-	dev_t xdevno;
+	dev_t cdevno;
 	int bar;
 	unsigned long base;
 	struct xdma_engine *engine;
@@ -262,6 +262,9 @@ struct xdma_pci_dev {
 	int c2h_channel_max;
 	int h2c_channel_max;
 
+	struct xdma_cdev user_cdev;
+	unsigned int flags;
+	
 	void *data;
 };
 

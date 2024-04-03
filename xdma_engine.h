@@ -27,6 +27,13 @@
 
 void *xdma_device_open(const char*, struct pci_dev*, int*, int*, int*);
 
+u32 xdma_get_next_adj(unsigned int remaining, u32 next_lo);
+void remove_engines(struct xdma_dev *xdev);
+struct xdma_pci_dev *xpdev_alloc(struct pci_dev *);
+void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev);
+void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask);
+void user_interrupts_disable(struct xdma_dev *xdev, u32 mask);
+u32 read_interrupts(struct xdma_dev *xdev);
 void transfer_destroy(struct xdma_dev *xdev, struct xdma_transfer *xfer);
 int engine_status_read(struct xdma_engine *engine, bool clear, bool dump);
 void xdma_request_free(struct xdma_request_cb *req);

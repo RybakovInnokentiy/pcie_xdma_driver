@@ -1,5 +1,6 @@
 #include "xdma_cdev.h"
 #include "xdma_engine.h"
+#include "xdma_mod.h"
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Raitec");
@@ -11,7 +12,7 @@ void __iomem *hw_ptr_global_0 = NULL;
 void __iomem *hw_ptr_global_1 = NULL;
 unsigned long bar_0_hw_global = 0;
 unsigned long bar_1_hw_global = 0;
-unsigned int desc_blen_max = XDMA_DESC_BLEN_MAX;
+static unsigned int desc_blen_max = XDMA_DESC_BLEN_MAX;
 
 void xdma_device_close(struct pci_dev *pdev, void *dev_hndl)
 {
@@ -84,7 +85,7 @@ static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
 
 }
 
-static void xdma_remove(struct pci_dev *pcie_dev) {
+static void xdma_remove(struct pci_dev *pdev) {
         struct xdma_pci_dev *xpdev;
         if(!pdev)
                 return;
