@@ -3,7 +3,8 @@ KDIR = /lib/modules/$(CURRENT)/build
 PWD = $(shell pwd)
 DEST = /lib/modules/$(CURRENT)/misc
 TARGET = xdma_mod
-obj-m := $(TARGET).o
+obj-m := $(TARGET).o 
+$(TARGET)-objs := xdma_mod.o xdma_engine.o xdma_cdev.o 
 
 default: 
 	$(MAKE) -C $(KDIR) M=$(PWD) modules

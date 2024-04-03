@@ -1,25 +1,17 @@
-#include <linux/init.h>
-#include <linux/module.h>
-#include <linux/errno.h>
-#include <linux/pci.h>
-#include <linux/interrupt.h>
-#include <linux/ioport.h>
-#include <linux/irqflags.h>
-#include <linux/dma-mapping.h>
-#include <linux/ioctl.h>
-#include <linux/mm.h>
-#include <linux/fs.h>
-#include <linux/types.h>
-#include <linux/cdev.h>
-#include <linux/kernel.h>
-#include <asm/uaccess.h>
-#include <linux/dmaengine.h>
-#include "xdma_mod.h"
 #include "xdma_cdev.h"
 #include "xdma_engine.h"
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Raitec");
+
+static int xpdev_cnt;
+static struct class* xdmadev_class = NULL;
+static int dev_major = 0;
+void __iomem *hw_ptr_global_0 = NULL;
+void __iomem *hw_ptr_global_1 = NULL;
+unsigned long bar_0_hw_global = 0;
+unsigned long bar_1_hw_global = 0;
+unsigned int desc_blen_max = XDMA_DESC_BLEN_MAX;
 
 void xdma_device_close(struct pci_dev *pdev, void *dev_hndl)
 {
@@ -68,7 +60,7 @@ static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
         if(!xpdev)
                 return -ENOMEM;
 
-        hndl = xdma_device_open(pdev);
+        hndl = xdma_device_open(DRV_NAME, pdev, &xpdev->user_max, &xpdev->h2c_channel_max, &xpdev->c2h_channel_max);
         if(!hndl) {
                 rv = -EINVAL;
                 goto err_out;
@@ -93,7 +85,18 @@ static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
 }
 
 static void xdma_remove(struct pci_dev *pcie_dev) {
+        struct xdma_pci_dev *xpdev;
+        if(!pdev)
+                return;
 
+        xpdev = dev_get_drvdata(&pdev->dev);
+        if(!xpdev)
+                return;
+
+        pr_info("pdev 0x%p, xdev 0x%p, 0x%p.\n", pdev, xpdev, xpdev->xdev);
+        xpdev_free(xpdev);
+
+        dev_set_drvdata(&pdev->dev, NULL);
 }
 
 static struct pci_device_id pci_ids[] = {

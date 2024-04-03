@@ -1,5 +1,13 @@
 #include "xdma_cdev.h"
+#include "xdma_engine.h"
 
+unsigned int h2c_timeout = 10;
+module_param(h2c_timeout, uint, 0644);
+MODULE_PARM_DESC(h2c_timeout, "H2C sgdma timeout in seconds, default is 10 sec.");
+
+unsigned int c2h_timeout = 10;
+module_param(c2h_timeout, uint, 0644);
+MODULE_PARM_DESC(c2h_timeout, "C2H sgdma timeout in seconds, default is 10 sec.");
 
 int xcdev_check(const char *fname, struct xdma_cdev *xcdev, bool check_engine)
 {
@@ -204,114 +212,6 @@ static int transfer_init(struct xdma_engine *engine, struct xdma_request_cb *req
 	return 0;
 }
 
-static int engine_status_read(struct xdma_engine *engine, bool clear, bool dump)
-{
-	int rv = 0;
-
-	if(!engine) {
-		pr_err("dma engine NULL\n");
-		return -EINVAL;
-	}
-
-	if (clear)
-		engine->status = read_register(&engine->regs->status_rc);
-	else
-		engine->status = read_register(&engine->regs->status);
-
-	return rv;
-}
-
-static int engine_start_mode_config(struct xdma_engine *engine)
-{
-	u32 w;
-
-	w = (u32)XDMA_CTRL_RUN_STOP;
-	w |= (u32)XDMA_CTRL_IE_READ_ERROR;
-	w |= (u32)XDMA_CTRL_IE_DESC_ERROR;
-	w |= (u32)XDMA_CTRL_IE_DESC_ALIGN_MISMATCH;
-	w |= (u32)XDMA_CTRL_IE_MAGIC_STOPPED;
-	w |= (u32)XDMA_CTRL_IE_DESC_STOPPED;
-	w |= (u32)XDMA_CTRL_IE_DESC_COMPLETED;
-
-	if(engine->non_incr_addr)
-		w |= (u32)XDMA_CTRL_NON_INCR_ADDR;
-
-	write_register(w, &engine->regs->control, (unsigned long)(&engine->regs->control) - (unsigned long)(&engine->regs));
-
-	w = read_register(&engine->regs->status);
-	dbg_tfr("ioread32(0x%p) = 0x%08x (dummy read flushes writes).\n", &engine->regs->status, w);
-
-	return 0;
-}
-
-static int xdma_engine_stop(struct xdma_engine *engine)
-{
-	u32 w;
-
-	w = 0;
-	w |= (u32)XDMA_CTRL_IE_DESC_ALIGN_MISMATCH;
-	w |= (u32)XDMA_CTRL_IE_MAGIC_STOPPED;
-	w |= (u32)XDMA_CTRL_IE_READ_ERROR;
-	w |= (u32)XDMA_CTRL_IE_DESC_ERROR;
-	w |= (u32)XDMA_CTRL_IE_DESC_STOPPED;
-	w |= (u32)XDMA_CTRL_IE_DESC_COMPLETED;
-
-	write_register(w, &engine->regs->control, (unsigned long)(&engine->regs->control) - (unsigned long)(&engine->regs));
-
-	engine->running = 0;
-
-	return 0;
-}
-
-static struct xdma_transfer *engine_start(struct xdma_engine *engine)
-{
-	struct xdma_transfer *transfer;
-	u32 w, next_adj;
-	int rv;
-
-	if(list_empty(&engine->transfer_list)) {
-		pr_debug("%s engine transfer queue must not be empty");
-		return NULL;
-	}
-
-	transfer = list_entry(engine->tranfer_list.next, struct xdma_tranfer, entry);
-
-	if(!transfer) {
-		pr_debug("%s queued transfer must not be empty \n", engine->name);
-		return NULL;
-	}
-
-	engine->shutdown = ENGINE_SHUTDOWN_NONE;
-	engine->desc_dequeued = 0;
-
-	w = cpu_to_le32(PCI_DMA_L(transfer->desc_bus));
-	write_register(w, &engine->sgdma_regs->first_desc_lo, (unsigned long)(&engine->sgdma_regs->first_desc_lo) - (unsigned long)(&engine->sgdma_regs));
-
-	w = cpu_to_le32(PCI_DMA_H(transfer->desc_bus));
-	write_register(w, &engine->sgdma_regs->first_desc_hi, (unsigned long)(&engine->sgdma_regs->first_desc_hi) - (unsigned long)(&engine->sgdma_regs));
-
-	next_adj = xdma_get_next_adj(transfer->desc_adjacent, cpu_to_le32(PCI_DMA_L(transfer->desc_bus)));
-
-	write_register(next_adj, &engine->sgdma_regs->first_desc_adjacent, (unsigned long)(&engine->sgdma_regs->first_desc_adjacent) - (unsigned long)(&engine->sgdma_regs));
-
-	rv = engine_start_mode_config(engine);
-	if(rv < 0) {
-		pr_err("Failed to start engine mode config\n");
-		return NULL
-	}
-
-	rv = engine_status_read(engine, 0, 0);
-	if(rv < 0) {
-		pr_err("Failed to read engine status");
-		return NULL;
-	}
-
-	engine->running = 1;
-
-	return transfer;
-
-}
-
 static int transfer_queue(struct xdma_engine *engine, struct xdma_transfer *transfer)
 {
 	int rv = 0;
@@ -337,20 +237,6 @@ static int transfer_queue(struct xdma_engine *engine, struct xdma_transfer *tran
 
 shutdown:
 	return rv;
-}
-
-static void transfer_destroy(struct xdma_dev *xdev, struct xdma_transfer *xfer)
-{
-	memset(desc_virt, 0, count * sizeof(struct xdma_desc));
-
-	if(xfer->last_in_request && (xfer->flags & XFER_FLAG_NEED_UNMAP)) {
-		struct sg_table *sgt = xfer->sgt;
-
-		if(sgt->nents) {
-			dma_unmap_sg(&xdev->pdev->dev, sgt->sgl, sgt->nents, xfer->dir);
-			sgt->nents = 0;
-		}
-	}
 }
 
 ssize_t xdma_xfer_submit(void *dev_hndl, int channel, bool write, u64 ep_addr, struct sg_table *sgt, bool dma_mapped, int timeout_ms)
@@ -530,7 +416,7 @@ int char_open(struct inode *inode, struct file *file)
 int char_close(struct inode *inode, struct file *file)
 {
 	struct xdma_dev *xdev;
-	struct xdma_cdev *xcdev = (struct xdma_xdev *) file->private_data;
+	struct xdma_cdev *xcdev = (struct xdma_cdev *) file->private_data;
 
 	if(!xcdev) {
 		pr_err("char device with inode 0x%lx xcdev NULL\n", inode->i_ino);
@@ -557,7 +443,7 @@ int char_close(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *pos)
+ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *pos)
 {
 	struct xdma_cdev *xcdev = (struct xdma_cdev *) fp->private_data;
 	struct xdma_dev *xdev;
@@ -584,7 +470,7 @@ static ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, l
 	return 4;
 }
 
-static ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)
+ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)
 {
 	struct xdma_cdev *xcdev = (struct xdma_cdev *)file->private_data;
 	struct xdma_dev *xdev;
@@ -614,7 +500,7 @@ static ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t
 
 /* SGDMA */
 
-static int char_sgdma_open(struct inode *inode, struct file *file)
+int char_sgdma_open(struct inode *inode, struct file *file)
 {
 	struct xdma_cdev *xcdev;
 	struct xdma_engine *engine;
@@ -627,10 +513,10 @@ static int char_sgdma_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static int char_sgdma_close(struct inode *inode, struct file *file)
+int char_sgdma_close(struct inode *inode, struct file *file)
 {
 	struct xdma_cdev *xcdev = (struct xdma_cdev *)file->private_data;
-	struct *engine;
+	struct xdma_engine *engine;
 	int rv;
 
 	engine = xcdev->engine;
@@ -638,7 +524,7 @@ static int char_sgdma_close(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write)
+ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write)
 {
 	int rv;
 	ssize_t res = 0;
@@ -664,15 +550,15 @@ static ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, 
 	// 	return rv;
 	// }
 
-	memset(&cb, 0, sizeof(xdma_io_cb));
+	memset(&cb, 0, sizeof(struct xdma_io_cb));
 	cb.buf = (char __user *) buf;
 	cb.len = count;
 	cb.ep_addr = (u64)*pos;
 	cb.write = write;
 
-	rv = char_sgdma_map_user_buf_to_sgl(&cb, write);
-	if(rv < 0)
-		return rv;
+	// rv = char_sgdma_map_user_buf_to_sgl(&cb, write);
+	// if(rv < 0)
+	// 	return rv;
 
 	res = xdma_xfer_submit(xdev, engine->channel, write, *pos, &cb.sgt, 0, write ? h2c_timeout * 1000 : c2h_timeout * 1000);
 
@@ -680,12 +566,12 @@ static ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, 
 
 }
 
-static ssize_t char_sgdma_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)
+ssize_t char_sgdma_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)
 {
 	return char_sgdma_read_write(file, buf, count, pos, 1);
 }
 
-static ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
+ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
 {
 	return char_sgdma_read_write(file, buf, count, pos, 0);
 }
@@ -764,12 +650,6 @@ static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type)
 	return 0;
 }
 
-static int config_kobject(struct xdma_cdev *xcdev, enum cdev_type type)
-{
-
-	return 0;
-}
-
 static int destroy_xcdev(struct xdma_cdev *cdev)
 {
 	if(!cdev) {
@@ -820,10 +700,6 @@ static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int
 	xcdev->xdev = xdev;
 	xcdev->engine = engine;
 	xcdev->bar = bar;
-
-	// rv = config_kobject(xcdev, type);
-	// if(rv < 0)
-	// 	return rv;
 
 	switch(type) {
 	case CHAR_USER:

@@ -1,7 +1,32 @@
 #ifndef __XDMA_MOD_H
 #define __XDMA_MOD_H
 
-#define pr_fmt(fmt)     KBUILD_MODNAME ":%s: " fmt, __func__
+#include <linux/init.h>
+#include <linux/module.h>
+#include <linux/errno.h>
+#include <linux/pci.h>
+#include <linux/interrupt.h>
+#include <linux/ioport.h>
+#include <linux/irqflags.h>
+#include <linux/dma-mapping.h>
+#include <linux/ioctl.h>
+#include <linux/mm.h>
+#include <linux/fs.h>
+#include <linux/types.h>
+#include <linux/cdev.h>
+#include <linux/kernel.h>
+#include <asm/uaccess.h>
+#include <linux/dmaengine.h>
+
+
+#define dbg_io		pr_err
+#define dbg_fops	pr_err
+#define dbg_perf	pr_err
+#define dbg_sg		pr_err
+#define dbg_tfr		pr_err
+#define dbg_irq		pr_err
+#define dbg_init	pr_err
+#define dbg_desc	pr_err
 
 #define DRV_NAME                  "xdma"
 #define VENDOR_ID                 0x10EE
@@ -51,27 +76,10 @@
 
 #define LS_BYTE_MASK 		      0x000000FFUL
 
-/* ******************************* 
-	*******************************/
-
-struct pcie_dev_private {
-        unsigned int dev_minor;
-        void __iomem *ptr_bar0;
-        void __iomem *ptr_bar1;
-        unsigned long bar_0_hw;
-        unsigned long bar_1_hw;
-};
-
-struct xdma_descriptor {
-        unsigned int magic;
-        unsigned int len;
-        unsigned int src_adr_low;
-        unsigned int src_adr_high;
-        unsigned int dst_adr_low;
-        unsigned int dst_adr_high;
-        unsigned int nxt_adr_low;
-        unsigned int nxt_adr_high;
-};
+/* Target internal components on XDMA control BAR */
+#define XDMA_OFS_INT_CTRL	(0x2000UL)
+#define XDMA_OFS_CONFIG		(0x3000UL)
+#define XDEV_FLAG_OFFLINE	0x1
 
 /* ******************************* 
 	*******************************/
@@ -108,7 +116,7 @@ struct interrupt_regs {
 
 	u32 user_msi_vector[8];
 	u32 channel_msi_vector[8];
-} __packed;
+}__packed;
 
 struct engine_regs {
 	u32 identifier;
@@ -149,7 +157,7 @@ struct engine_sgdma_regs {
 	/* number of adjacent descriptors at first_desc */
 	u32 first_desc_adjacent;
 	u32 credits;
-} __packed;
+}__packed;
 
 
 struct xdma_desc {
@@ -162,14 +170,18 @@ struct xdma_desc {
 
 	u32 next_lo;
 	u32 next_hi;
-} __packed;
+}__packed;
 
 
 struct xdma_engine {
+	unsigned long magic;
 	struct xdma_dev *xdev;
 	char name[16];
 	u8 channel;
 	enum dma_data_direction dir;
+	u8 addr_align;		/* source/dest alignment in bytes */
+	u8 len_granularity;	/* transfer length multiple */
+	u8 addr_bits;		/* HW datapath address width */
 
 	/* HW register address offsets */
 	struct engine_regs *regs;
@@ -199,6 +211,7 @@ struct xdma_engine {
 struct xdma_dev {
 	const char *mod_name;
 	struct pci_dev *pdev;
+	int idx;
 	unsigned long magic;
 	/* PCIe BAR managment */
 	void __iomem *bar[XDMA_BAR_NUM];
@@ -213,11 +226,16 @@ struct xdma_dev {
 	int msi_enabled;
 	unsigned int mask_irq_user;
 
+	int user_max;
+	int c2h_channel_max;
+	int h2c_channel_max;
+
 	/* PCIe BAR managment */
 	u32 mask_irq_h2c;
 	u32 mask_irq_c2h;
 	struct xdma_engine engine_h2c[XDMA_CHANNEL_NUM_MAX];
 	struct xdma_engine engine_c2h[XDMA_CHANNEL_NUM_MAX];
+	unsigned int flags;
 
 };
 
@@ -264,6 +282,8 @@ struct xdma_transfer {
 	int last_in_request;
 
 	unsigned int flags;
+
+	unsigned int len;
 };
 
 struct sw_desc {
@@ -289,7 +309,7 @@ struct xdma_request_cb {
 
 	unsigned int sw_desc_idx;
 	unsigned int sw_desc_cnt;
-	struct sw_desc sdec[0];
+	struct sw_desc sdesc[0];
 };
 
 struct xdma_io_cb {
@@ -315,12 +335,5 @@ struct config_regs {
 	u32 msi_enable;
 };
 
-
-static struct class* xdmadev_class = NULL;
-static int dev_major = 0;
-void __iomem *hw_ptr_global_0 = NULL;
-void __iomem *hw_ptr_global_1 = NULL;
-unsigned long bar_0_hw_global = 0;
-unsigned long bar_1_hw_global = 0;
 
 #endif

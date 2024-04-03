@@ -1,23 +1,25 @@
 #ifndef __XDMA_CDEV_H
 #define __XDMA_CDEV_H
 
+#include "xdma_mod.h"
+
 #define XDMA_NODE_NAME	"xdma"
 #define XDMA_MINOR_BASE (0)
 #define XDMA_MINOR_COUNT (255)
 
 
 /* For SGDMA file operations */
-static int char_sgdma_open(struct inode *inode, struct file *file);
-static int char_sgdma_close(struct inode *inode, struct file *file);
-static ssize_t char_sgdma_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
-static ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count, loff_t *pos);
-static ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write);
+int char_sgdma_open(struct inode *inode, struct file *file);
+int char_sgdma_close(struct inode *inode, struct file *file);
+ssize_t char_sgdma_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
+ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count, loff_t *pos);
+ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write);
 
 /* For CTRL file operations */
 int char_open(struct inode *inode, struct file *file);
 int char_close(struct inode *inode, struct file *file);
-static ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *pos);
-static ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
+ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *pos);
+ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
 
 
 static const struct file_operations ctrl_fops = {
@@ -79,12 +81,11 @@ static inline int xpdev_flag_test(struct xdma_pci_dev *xpdev, enum xpdev_flags_b
 void xdma_cdev_cleanup(void);
 int xdma_cdev_init(void);
 int xpdev_create_interfaces(struct xdma_pci_dev *xpdev);
-static int config_kobject(struct xdma_cdev *xcdev, enum cdev_type type);
 void cdev_ctrl_init(struct xdma_cdev *xcdev);
 void cdev_sgdma_init(struct xdma_cdev *xcdev);
 static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type);
 static int destroy_xcdev(struct xdma_cdev *cdev);
-static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int bar, struct xdma_engine *engine, enum cdev_type type)
+static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int bar, struct xdma_engine *engine, enum cdev_type type);
 void xpdev_destroy_interfaces(struct xdma_pci_dev *xpdev);
 
 #endif
