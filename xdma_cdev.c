@@ -709,7 +709,6 @@ static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int
 		return -EINVAL;
 	}
 	xcdev->cdevno = MKDEV(xpdev->major, minor);
-
 	rv = cdev_add(&xcdev->cdev, xcdev->cdevno, 1);
 	if(rv < 0) {
 		pr_err("cdev_add failed %d, type 0x%x. \n", rv, type);
@@ -765,8 +764,8 @@ int xpdev_create_interfaces(struct xdma_pci_dev *xpdev)
 		if(engine->magic != MAGIC_ENGINE)
 			continue;
 
-		rv = create_xcdev(xpdev, &xpdev->sgdma_h2c_cdev[i], i, engine, CHAR_XDMA_H2C);
 
+		rv = create_xcdev(xpdev, &xpdev->sgdma_h2c_cdev[i], i, engine, CHAR_XDMA_H2C);
 		if(rv < 0) {
 			pr_err("create char h2c %d failed, %d.\n", i, rv);
 			goto fail;
@@ -780,7 +779,6 @@ int xpdev_create_interfaces(struct xdma_pci_dev *xpdev)
 			continue;
 
 		rv = create_xcdev(xpdev, &xpdev->sgdma_c2h_cdev[i], i, engine, CHAR_XDMA_C2H);
-
 		if(rv < 0) {
 			pr_err("create char c2h %d failed, %d.\n", i, rv);
 			goto fail;

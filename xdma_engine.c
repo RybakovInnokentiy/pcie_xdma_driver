@@ -455,13 +455,14 @@ static int get_engine_id(struct engine_regs *regs)
 
 	value = read_register(&regs->identifier);
  
-	return (value & 0x00000f00U) >> 8;
+	return (value & 0xffff0000U) >> 8;
 }
 
 static int engine_init(struct xdma_engine *engine, struct xdma_dev *xdev, int offset, enum dma_data_direction dir, int channel)
 {
 	int rv;
 
+	engine->magic = MAGIC_ENGINE;
 	engine->channel = channel;
 	engine->irq_bitmask = (1 << XDMA_ENG_IRQ_NUM) - 1;
 	engine->xdev = xdev;
@@ -644,6 +645,8 @@ static int probe_for_engine(struct xdma_dev *xdev, enum dma_data_direction dir, 
 		pr_info("failed to create AXI %s %d engine.\n", dir == DMA_TO_DEVICE ? "H2C" : "C2H", channel);
 		return rv;
 	}
+
+	pr_info("Engines succesfully created\n");
 
 	return 0;
 
