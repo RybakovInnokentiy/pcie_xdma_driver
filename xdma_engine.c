@@ -209,6 +209,8 @@ struct xdma_transfer *engine_start(struct xdma_engine *engine)
 		return NULL;
 	}
 
+	printk("Engine started \n");
+
 	engine->shutdown = ENGINE_SHUTDOWN_NONE;
 	engine->desc_dequeued = 0;
 
@@ -458,6 +460,170 @@ static int get_engine_id(struct engine_regs *regs)
 	return (value & 0xffff0000U) >> 8;
 }
 
+int engine_service_shutdown(struct xdma_engine *engine)
+{
+	int rv;
+	dbg_tfr("engine just went idle, resetting RUN_STOP.\n");
+	rv = xdma_engine_stop(engine);
+	if (rv < 0) {
+		pr_err("Failed to stop engine\n");
+		return rv;
+	}
+
+	/* awake task on engine's shutdown wait queue */
+	wake_up_interruptible(&engine->shutdown_wq);
+	return 0;
+}
+
+
+struct xdma_transfer *engine_service_transfer_list(struct xdma_engine *engine, struct xdma_transfer *transfer, u32 *pdesc_completed)
+{
+	while (transfer && (*pdesc_completed > transfer->desc_num)) {
+		
+		*pdesc_completed -= transfer->desc_num;
+		dbg_tfr("%s engine completed non-cyclic xfer 0x%p (%d desc)\n", engine->name, transfer, transfer->desc_num);
+
+		list_del(engine->transfer_list.next);
+		engine->desc_dequeued += transfer->desc_num;
+		transfer->state = TRANSFER_STATE_COMPLETED;
+
+		// transfer = engine_transfer_completion(engine, transfer);
+
+		if (!list_empty(&engine->transfer_list)) {
+			transfer = list_entry(engine->transfer_list.next, struct xdma_transfer, entry);
+			dbg_tfr("Non-completed transfer %p\n", transfer);
+		} else {
+			transfer = NULL;
+		}
+	}
+
+	return transfer;	
+}
+
+int engine_service_resume(struct xdma_engine *engine)
+{
+	struct xdma_transfer *transfer_started;
+	if (!engine->running) {
+		if (!list_empty(&engine->transfer_list)) {
+			transfer_started = engine_start(engine);
+			if (!transfer_started) {
+				pr_err("Failed to start dma engine\n");
+				return -EINVAL;
+			}
+			dbg_tfr("re-started %s engine with pending xfer 0x%p\n", engine->name, transfer_started);
+		} else if (engine->shutdown & ENGINE_SHUTDOWN_REQUEST) {
+			engine->shutdown |= ENGINE_SHUTDOWN_IDLE;
+			wake_up_interruptible(&engine->shutdown_wq);
+		} else {
+			dbg_tfr("no pending transfers, %s engine stays idle.\n", engine->name);
+		}
+	} else if (list_empty(&engine->transfer_list)) {
+		engine_service_shutdown(engine);
+	}
+	return 0;
+}
+
+int engine_service(struct xdma_engine *engine, int desc_writeback)
+{
+	struct xdma_transfer *transfer = NULL;
+	u32 desc_count = desc_writeback & WB_COUNT_MASK;
+	u32 err_flag = desc_writeback & WB_ERR_MASK;
+	int rv = 0;
+
+	if(!engine) {
+		pr_err("dma engine NULL\n");
+		return -EINVAL;
+	}
+
+	if (!engine->running) {
+		dbg_tfr("Engine was not running! Clearing status\n");
+		rv = engine_status_read(engine, 1, 0);
+		if (rv < 0) {
+			pr_err("%s failed to read status\n", engine->name);
+			return rv;
+		}
+		return 0;
+	}
+
+	if ((desc_count == 0) || (err_flag != 0)) {
+		rv = engine_status_read(engine, 1, 0);
+		if (rv < 0) {
+			pr_err("Failed to read engine status\n");
+			return rv;
+		}
+	}
+
+	if ((engine->running && !(engine->status & XDMA_STAT_BUSY))) {
+		rv = engine_service_shutdown(engine);
+		if (rv < 0) {
+			pr_err("Failed to shutdown engine\n");
+			return rv;
+		}
+	}
+
+	if(!desc_count)
+		desc_count = read_register(&engine->regs->completed_desc_count);
+
+	dbg_tfr("%s wb 0x%x, desc_count %u, err %u, dequeued %u.\n", engine->name, desc_writeback, desc_count, err_flag, engine->desc_dequeued);
+
+	if (!desc_count)
+		goto done;
+
+	if(!list_empty(&engine->transfer_list)) {
+		transfer = list_entry(engine->transfer_list.next, struct xdma_transfer, entry);
+
+		dbg_tfr("head of queue transfer 0x%p has %d descriptors\n", transfer, (int)transfer->desc_num);
+
+		dbg_tfr("Engine completed %d desc, %d not yet dequeued\n", (int)desc_count, (int)desc_count - engine->desc_dequeued);
+
+	}
+
+	desc_count -= engine->desc_dequeued;
+
+	transfer = engine_service_transfer_list(engine, transfer, &desc_count);
+
+	// transfer = engine_service_final_transfer(engine, transfer, &desc_count);
+	rv = engine_service_resume(engine);
+	if (rv < 0)
+		pr_err("Failed to resume engine\n");
+	return 0;
+done:
+	return err_flag ? -1 : 0;
+
+}
+
+void engine_service_work(struct work_struct *work)
+{
+	struct xdma_engine *engine;
+	unsigned long flags;
+	int rv;
+
+	engine = container_of(work, struct xdma_engine, work);
+	if(engine->magic != MAGIC_ENGINE) {
+		pr_err("%s has invalid magic number %lx\n", engine->name, engine->magic);
+		return;
+	}
+
+	printk("engine_service() for %s engine %p\n", engine->name, engine);
+	
+	spin_lock_irqsave(&engine->lock, flags);
+
+	printk("engine_service() for %s engine %p\n", engine->name, engine);
+	dbg_tfr("engine_service() for %s engine %p\n", engine->name, engine);
+
+	rv = engine_service(engine, 0);
+
+	if (rv < 0) {
+		pr_err("Failed to service engine\n");
+		goto unlock;
+	}
+
+	channel_interrupts_enable(engine->xdev, engine->irq_bitmask);
+
+unlock:
+	spin_unlock_irqrestore(&engine->lock, flags);
+}
+
 static int engine_init(struct xdma_engine *engine, struct xdma_dev *xdev, int offset, enum dma_data_direction dir, int channel)
 {
 	int rv;
@@ -473,7 +639,7 @@ static int engine_init(struct xdma_engine *engine, struct xdma_dev *xdev, int of
 	snprintf(engine->name, sizeof(engine->name), "%d-%s%d-%s", xdev->idx, (dir == DMA_TO_DEVICE) ? "H2C" : "C2H", channel, "MM");
 	engine->desc_max = XDMA_ENGINE_XFER_MAX_DESC;
 
-	// INIT_WORK(&engine->work, engine_service_work);
+	INIT_WORK(&engine->work, engine_service_work);
 
 	rv = engine_alloc_resource(engine);
 	if(rv)
@@ -787,6 +953,105 @@ static inline void xdma_device_flag_clear(struct xdma_dev *xdev, unsigned int f)
 {
 	unsigned long flags;
 	xdev->flags &= ~f;
+}
+
+void char_sgdma_unmap_user_buf(struct xdma_io_cb *cb, bool write)
+{
+	int i;
+
+	sg_free_table(&cb->sgt);
+
+	if(!cb->pages || !cb->pages_nr)
+		return;
+
+	for(i = 0; i < cb->pages_nr; i++) {
+		if(cb->pages[i]){
+			if(!write)
+				set_page_dirty_lock(cb->pages[i]);
+			put_page(cb->pages[i]);	
+		} else
+			break;
+	}
+
+	if(i != cb->pages_nr)
+		pr_info("sgl pages %d/%u.\n", i, cb->pages_nr);
+
+	kfree(cb->pages);
+	cb->pages = NULL;
+}
+
+int char_sgdma_map_user_buf_to_sgl(struct xdma_io_cb *cb, bool write)
+{
+	struct sg_table *sgt = &cb->sgt;
+	unsigned long len = cb->len;
+	void __user *buf = cb->buf;
+	struct scatterlist *sg;
+	unsigned int pages_nr = ((unsigned long)buf + len + PAGE_SIZE - 1) - ((unsigned long)buf & PAGE_MASK) >> PAGE_SHIFT;
+
+	int i;
+	int rv;
+
+	if(pages_nr == 0)
+		return -EINVAL;
+
+	if(sg_alloc_table(sgt, pages_nr, GFP_KERNEL)){
+		pr_err("Error sgl OOM.\n");
+		return -ENOMEM;
+	}
+
+	cb->pages = kcalloc(pages_nr, sizeof(struct page *), GFP_KERNEL);
+	if(!cb->pages) {
+		pr_err("Error pages OOM.\n");
+		rv = -ENOMEM;
+		goto err_out;
+	}
+
+	rv = get_user_pages_fast((unsigned long)buf, pages_nr, 1, cb->pages);
+	if(rv < 0) {
+		pr_err("Unable to pin down %u user pages, %d.\n", pages_nr, rv);
+		goto err_out;
+	}
+
+	if(rv != pages_nr) {
+		pr_err("unable to pin down all %u user pages, %d.\n", pages_nr, rv);
+		cb->pages_nr = rv;
+		rv = -EFAULT;
+		goto err_out;
+	}
+
+	for(i = 1; i < pages_nr; i++) {
+		if(cb->pages[i-1] == cb->pages[i]){
+			pr_err("duplicate pages, %d, %d.\n", i - 1, i);
+			rv = -EFAULT;
+			cb->pages_nr = pages_nr;
+			goto err_out;
+		}
+	}
+
+	sg = sgt->sgl;
+
+	for(i = 0; i < pages_nr; i++, sg = sg_next(sg)) {
+		unsigned int offset = offset_in_page(buf);
+		unsigned int nbytes = min_t(unsigned int, PAGE_SIZE - offset, len);
+
+		// flush_dcache_page(cb->pages[i]);
+		sg_set_page(sg, cb->pages[i], nbytes, offset);
+
+		buf += nbytes;
+		len -= nbytes;
+	}
+
+	if(len) {
+		pr_err("Invalid user buffer length. Cannot map to sgl\n");
+		return -EINVAL;
+	}
+
+	cb->pages_nr = pages_nr;
+	return 0;
+
+err_out:
+	char_sgdma_unmap_user_buf(cb, write);
+	return rv;
 }
 
 void *xdma_device_open(const char *mname, struct pci_dev *pdev, int *user_max, int *h2c_channel_max, int *c2h_channel_max)

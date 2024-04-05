@@ -27,6 +27,13 @@
 
 void *xdma_device_open(const char*, struct pci_dev*, int*, int*, int*);
 
+int engine_service_resume(struct xdma_engine *engine);
+struct xdma_transfer *engine_service_transfer_list(struct xdma_engine *engine, struct xdma_transfer *transfer, u32 *pdesc_completed);
+int engine_service_shutdown(struct xdma_engine *engine);
+int engine_service(struct xdma_engine *engine, int desc_writeback);
+void engine_service_work(struct work_struct *work);
+void char_sgdma_unmap_user_buf(struct xdma_io_cb *cb, bool write);
+int char_sgdma_map_user_buf_to_sgl(struct xdma_io_cb *cb, bool write);
 u32 xdma_get_next_adj(unsigned int remaining, u32 next_lo);
 void remove_engines(struct xdma_dev *xdev);
 struct xdma_pci_dev *xpdev_alloc(struct pci_dev *);
@@ -41,6 +48,5 @@ int xdma_engine_stop(struct xdma_engine *engine);
 struct xdma_transfer *engine_start(struct xdma_engine *engine);
 ssize_t xdma_xfer_submit(void *dev_hndl, int channel, bool write, u64 ep_addr, struct sg_table *sgt, bool dma_mapped, int timeout_ms);
 struct xdma_request_cb *xdma_init_request(struct sg_table *sgt, u64 ep_addr);
-
 
 #endif

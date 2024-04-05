@@ -72,6 +72,15 @@
 #define XDMA_DESC_COMPLETED		  (1UL << 1)
 #define XDMA_DESC_EOP			  (1UL << 4)
 
+/* bits of the SG DMA status register */
+#define XDMA_STAT_BUSY				(1UL << 0)
+#define XDMA_STAT_DESC_STOPPED		(1UL << 1)
+#define XDMA_STAT_DESC_COMPLETED	(1UL << 2)
+#define XDMA_STAT_ALIGN_MISMATCH	(1UL << 3)
+#define XDMA_STAT_MAGIC_STOPPED		(1UL << 4)
+#define XDMA_STAT_INVALID_LEN		(1UL << 5)
+#define XDMA_STAT_IDLE_STOPPED		(1UL << 6)
+
 #define DESC_MAGIC 0xAD4B0000UL
 
 #define LS_BYTE_MASK 		      0x000000FFUL
@@ -80,6 +89,10 @@
 #define XDMA_OFS_INT_CTRL	(0x2000UL)
 #define XDMA_OFS_CONFIG		(0x3000UL)
 #define XDEV_FLAG_OFFLINE	0x1
+
+#define WB_COUNT_MASK 0x00ffffffUL
+#define WB_ERR_MASK (1UL << 31)
+#define POLL_TIMEOUT_SECONDS 10
 
 /* ******************************* 
 	*******************************/
@@ -197,8 +210,6 @@ struct xdma_engine {
 	u32 desc_max;		/* max # descriptors per xfer */
 	u32 status;		/* last known status of device */
 
-	struct work_struct work;
-
 	struct list_head transfer_list;
 	u32 interrupt_enable_mask_value;
 	u32 irq_bitmask;
@@ -206,6 +217,10 @@ struct xdma_engine {
 	u8 running;
 	enum shutdown_state shutdown;
 	u8 non_incr_addr;
+
+	struct work_struct work;
+	spinlock_t lock;	
+	wait_queue_head_t shutdown_wq;	
 };
 
 struct xdma_dev {

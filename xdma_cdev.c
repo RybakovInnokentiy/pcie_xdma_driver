@@ -208,8 +208,29 @@ static int transfer_queue(struct xdma_engine *engine, struct xdma_transfer *tran
 	struct xdma_dev *xdev;
 	unsigned long flags;
 
+	if(!engine) {
+		pr_err("dma engine NULL \n");
+		return -EINVAL;
+	}
+
+	if(!engine->xdev){
+		pr_err("Invalid xdev \n");
+		return -EINVAL;
+	}
+
+	if(!transfer){
+		pr_err("%s Invalid DMA transfer\n", engine->name);
+		return -EINVAL;
+	}
+
+	if(transfer->desc_num == 0){
+		pr_err("%s void descriptors in the transfer list\n", engine->name);
+		return -EINVAL;
+	}
+
 	xdev = engine->xdev;
 
+	printk("Transfer queued\n");
 	transfer->state = TRANSFER_STATE_SUBMITTED;
 	list_add_tail(&transfer->entry, &engine->transfer_list);
 
@@ -325,6 +346,7 @@ ssize_t xdma_xfer_submit(void *dev_hndl, int channel, bool write, u64 ep_addr, s
 	    	goto unmap_sgl;
 	    }
 
+	    printk("State is %d\n", xfer->state);
 	    switch(xfer->state) {
 	    case TRANSFER_STATE_COMPLETED:
 
@@ -440,10 +462,6 @@ ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *
 	u32 w;
 	int rv;
 
-	rv = xcdev_check(__func__, xcdev, 0);
-	if(rv < 0)
-		return rv;
-
 	xdev = xcdev->xdev;
 
 	if(*pos & 3)
@@ -452,9 +470,9 @@ ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *
 	reg = xdev->bar[xcdev->bar] + *pos;
 	w = ioread32(reg);
 	rv = copy_to_user(buf, &w, 4);
+	printk("Read reg is 0x%08x \n", w);
 	if(rv)
 		dbg_sg("Copy to userspace failed but continuing\n");
-
 	*pos += 4;
 	return 4;
 }
@@ -467,9 +485,6 @@ ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count,
 	u32 w;
 	int rv;
 
-	rv = xcdev_check(__func__, xcdev, 0);
-	if (rv < 0)
-		return rv;
 	xdev = xcdev->xdev;
 
 	if (*pos & 3)
@@ -494,6 +509,7 @@ int char_sgdma_open(struct inode *inode, struct file *file)
 	struct xdma_cdev *xcdev;
 	struct xdma_engine *engine;
 
+	printk("SGDMA device opened\n");
 	char_open(inode, file);
 
 	xcdev = (struct xdma_cdev *) file->private_data;
@@ -533,6 +549,7 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 		return -EINVAL;
 	}
 
+	printk("CHAR SGDMA funciton executing \n");
 	// rv = check_transfer_align(engine, buf, count, *pos, 1);
 	// if(rv) {
 	// 	pr_info("Invalid transfer alignment detected\n");
@@ -545,9 +562,9 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 	cb.ep_addr = (u64)*pos;
 	cb.write = write;
 
-	// rv = char_sgdma_map_user_buf_to_sgl(&cb, write);
-	// if(rv < 0)
-	// 	return rv;
+	rv = char_sgdma_map_user_buf_to_sgl(&cb, write);
+	if(rv < 0)
+		return rv;
 
 	res = xdma_xfer_submit(xdev, engine->channel, write, *pos, &cb.sgt, 0, write ? h2c_timeout * 1000 : c2h_timeout * 1000);
 
@@ -603,8 +620,8 @@ void xpdev_destroy_interfaces(struct xdma_pci_dev *xpdev)
 
 	}
 
-	if (xpdev_flag_test(xpdev, XDF_CDEV_USER)) {
-		rv = destroy_xcdev(&xpdev->user_cdev);
+	if (xpdev_flag_test(xpdev, XDF_CDEV_CTRL)) {
+		rv = destroy_xcdev(&xpdev->ctrl_cdev);
 		if (rv < 0)
 			pr_err("Failed to destroy user cdev %d error 0x%x\n", i, rv);
 	}
