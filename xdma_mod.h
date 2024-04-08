@@ -17,7 +17,10 @@
 #include <linux/kernel.h>
 #include <asm/uaccess.h>
 #include <linux/dmaengine.h>
-
+#include <linux/workqueue.h>
+#include <linux/uaccess.h>
+#include <asm-generic/mmiowb.h>
+#include <linux/smp.h>
 
 #define dbg_io		pr_err
 #define dbg_fops	pr_err
@@ -186,6 +189,17 @@ struct xdma_desc {
 }__packed;
 
 
+struct xdma_user_irq {
+	struct xdma_dev *xdev;		/* parent device */
+	u8 user_idx;			/* 0 ~ 15 */
+	u8 events_irq;			/* accumulated IRQs */
+	spinlock_t events_lock;		/* lock to safely update events_irq */
+	wait_queue_head_t events_wq;	/* wait queue to sync waiting threads */
+	irq_handler_t handler;
+
+	void *dev;
+};
+
 struct xdma_engine {
 	unsigned long magic;
 	struct xdma_dev *xdev;
@@ -218,7 +232,6 @@ struct xdma_engine {
 	enum shutdown_state shutdown;
 	u8 non_incr_addr;
 
-	struct work_struct work;
 	spinlock_t lock;	
 	wait_queue_head_t shutdown_wq;	
 };
@@ -240,6 +253,7 @@ struct xdma_dev {
 	int irq_line;
 	int msi_enabled;
 	unsigned int mask_irq_user;
+	struct xdma_user_irq user_irq[16];	/* user IRQ management */
 
 	int user_max;
 	int c2h_channel_max;
@@ -302,6 +316,8 @@ struct xdma_transfer {
 	unsigned int flags;
 
 	unsigned int len;
+	wait_queue_head_t wq;		
+	struct xdma_io_cb *cb;
 };
 
 struct sw_desc {

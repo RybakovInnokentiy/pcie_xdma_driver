@@ -75,6 +75,14 @@ void transfer_destroy(struct xdma_dev *xdev, struct xdma_transfer *xfer)
 	}
 }
 
+static irqreturn_t user_irq_service(int irq, struct xdma_user_irq *user_irq)
+{
+
+	printk("user_irq_service interrupt entry\n");
+
+	return IRQ_HANDLED;
+}
+
 static irqreturn_t xdma_isr(int irq, void *dev_id)
 {
 	u32 ch_irq;
@@ -82,7 +90,7 @@ static irqreturn_t xdma_isr(int irq, void *dev_id)
 	u32 mask;
 	struct xdma_dev *xdev;
 	struct interrupt_regs *irq_regs;
-
+	printk("xdma isr interrupt entry\n");
 	dbg_irq("(irq=%d, dev 0x%p) <<<< ISR.\n", irq, dev_id);
 	if (!dev_id) {
 		pr_err("Invalid dev_id on irq line %d\n", irq);
@@ -106,10 +114,89 @@ static irqreturn_t xdma_isr(int irq, void *dev_id)
 	user_irq = read_register(&irq_regs->user_int_request);
 	dbg_irq("user_irq = 0x%08x\n", user_irq);
 
-	/*Continue of handler */
+	if (user_irq) {
+		int user = 0;
+		u32 mask = 1;
+		int max = xdev->user_max;
+
+		for (; user < max && user_irq; user++, mask <<= 1) {
+			if (user_irq & mask) {
+				user_irq &= ~mask;
+				user_irq_service(irq, &xdev->user_irq[user]);
+			}
+		}
+	}
+
+
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t xdma_user_irq(int irq, void *dev_id)
+{
+	struct xdma_user_irq *user_irq;
+
+	printk("xdma_user_irq  interrupt entry\n");
+
+	dbg_irq("(irq=%d) <<<< INTERRUPT SERVICE ROUTINE\n", irq);
+
+	if (!dev_id) {
+		pr_err("Invalid dev_id on irq line %d\n", irq);
+		return IRQ_NONE;
+	}
+	user_irq = (struct xdma_user_irq *)dev_id;
+
+	return user_irq_service(irq, user_irq);
+}
+
+/*
+ * xdma_channel_irq() - Interrupt handler for channel interrupts in MSI-X mode
+ *
+ * @dev_id pointer to xdma_dev
+ */
+static irqreturn_t xdma_channel_irq(int irq, void *dev_id)
+{
+	struct xdma_dev *xdev;
+	struct xdma_engine *engine;
+	struct interrupt_regs *irq_regs;
+
+	printk("xdma_channel_irq interrupt entry\n");
+
+	dbg_irq("(irq=%d) <<<< INTERRUPT service ROUTINE\n", irq);
+	if (!dev_id) {
+		pr_err("Invalid dev_id on irq line %d\n", irq);
+		return IRQ_NONE;
+	}
+
+	engine = (struct xdma_engine *)dev_id;
+	xdev = engine->xdev;
+
+	if (!xdev) {
+		WARN_ON(!xdev);
+		dbg_irq("%s(irq=%d) xdev=%p ??\n", __func__, irq, xdev);
+		return IRQ_NONE;
+	}
+
+	irq_regs = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] +
+					     XDMA_OFS_INT_CTRL);
+
+	/* Disable the interrupt for this engine */
+	write_register(
+		engine->interrupt_enable_mask_value,
+		&engine->regs->interrupt_enable_mask_w1c,
+		(unsigned long)(&engine->regs->interrupt_enable_mask_w1c) -
+			(unsigned long)(&engine->regs));
+	/* Dummy read to flush the above write */
+	read_register(&irq_regs->channel_int_pending);
+	/* Schedule the bottom half */
+
+	/*
+	 * need to protect access here if multiple MSI-X are used for
+	 * user interrupts
+	 */
 	xdev->irq_count++;
 	return IRQ_HANDLED;
 }
+
 
 static struct xdma_request_cb *xdma_request_alloc(unsigned int sdesc_nr)
 {
@@ -215,9 +302,11 @@ struct xdma_transfer *engine_start(struct xdma_engine *engine)
 	engine->desc_dequeued = 0;
 
 	w = cpu_to_le32(PCI_DMA_L(transfer->desc_bus));
+	printk("W VAlUE LOW is 0x%08x\n", w);
 	write_register(w, &engine->sgdma_regs->first_desc_lo, (unsigned long)(&engine->sgdma_regs->first_desc_lo) - (unsigned long)(&engine->sgdma_regs));
 
 	w = cpu_to_le32(PCI_DMA_H(transfer->desc_bus));
+	printk("W VAlUE HIGH is 0x%08x\n", w);
 	write_register(w, &engine->sgdma_regs->first_desc_hi, (unsigned long)(&engine->sgdma_regs->first_desc_hi) - (unsigned long)(&engine->sgdma_regs));
 
 	next_adj = xdma_get_next_adj(transfer->desc_adjacent, cpu_to_le32(PCI_DMA_L(transfer->desc_bus)));
@@ -229,6 +318,8 @@ struct xdma_transfer *engine_start(struct xdma_engine *engine)
 		pr_err("Failed to start engine mode config\n");
 		return NULL;
 	}
+
+	engine_service_work(engine);
 
 	rv = engine_status_read(engine, 0, 0);
 	if(rv < 0) {
@@ -475,6 +566,25 @@ int engine_service_shutdown(struct xdma_engine *engine)
 	return 0;
 }
 
+static struct xdma_transfer *engine_transfer_completion(struct xdma_engine *engine, struct xdma_transfer *transfer)
+{
+	if (!engine) {
+		pr_err("dma engine NULL\n");
+		return NULL;
+	}
+
+	if (unlikely(!transfer)) {
+		pr_info("%s: xfer empty.\n", engine->name);
+		return NULL;
+	}	
+
+	wake_up_interruptible(&transfer->wq);
+
+	if (transfer->cb && transfer->last_in_request)
+		transfer->cb->io_done((unsigned long)transfer->cb, 0);
+
+	return transfer;
+}
 
 struct xdma_transfer *engine_service_transfer_list(struct xdma_engine *engine, struct xdma_transfer *transfer, u32 *pdesc_completed)
 {
@@ -487,7 +597,7 @@ struct xdma_transfer *engine_service_transfer_list(struct xdma_engine *engine, s
 		engine->desc_dequeued += transfer->desc_num;
 		transfer->state = TRANSFER_STATE_COMPLETED;
 
-		// transfer = engine_transfer_completion(engine, transfer);
+		transfer = engine_transfer_completion(engine, transfer);
 
 		if (!list_empty(&engine->transfer_list)) {
 			transfer = list_entry(engine->transfer_list.next, struct xdma_transfer, entry);
@@ -521,6 +631,45 @@ int engine_service_resume(struct xdma_engine *engine)
 		engine_service_shutdown(engine);
 	}
 	return 0;
+}
+
+static struct xdma_transfer *engine_service_final_transfer(struct xdma_engine *engine, struct xdma_transfer *transfer, u32 *pdesc_completed)
+{
+	if (!engine) {
+		pr_err("dma engine NULL\n");
+		return NULL;
+	}
+
+	if (!pdesc_completed) {
+		pr_err("%s completed descriptors are null.\n", engine->name);
+		return NULL;
+	}
+
+	/* inspect the current transfer */
+	if (unlikely(!transfer)) {
+		pr_info("%s xfer empty, pdesc completed %u.\n", engine->name, *pdesc_completed);
+		return NULL;
+	}	
+
+	if (engine->status & XDMA_STAT_BUSY)
+		pr_debug("engine %s is unexpectedly busy - ignoring\n", engine->name);
+
+	dbg_tfr("engine %s completed transfer\n", engine->name);
+	dbg_tfr("Completed transfer ID = 0x%p\n", transfer);
+	dbg_tfr("*pdesc_completed=%d, transfer->desc_num=%d", *pdesc_completed, transfer->desc_num);
+
+	/* mark transfer as successfully completed */
+	transfer->state = TRANSFER_STATE_COMPLETED;
+	transfer->desc_cmpl = transfer->desc_num;
+	/* add dequeued number of descriptors during this run */
+	engine->desc_dequeued += transfer->desc_num;
+
+	list_del(engine->transfer_list.next);
+
+	transfer = engine_transfer_completion(engine, transfer);
+
+	return transfer;
+
 }
 
 int engine_service(struct xdma_engine *engine, int desc_writeback)
@@ -582,7 +731,7 @@ int engine_service(struct xdma_engine *engine, int desc_writeback)
 
 	transfer = engine_service_transfer_list(engine, transfer, &desc_count);
 
-	// transfer = engine_service_final_transfer(engine, transfer, &desc_count);
+	transfer = engine_service_final_transfer(engine, transfer, &desc_count);
 	rv = engine_service_resume(engine);
 	if (rv < 0)
 		pr_err("Failed to resume engine\n");
@@ -592,23 +741,13 @@ done:
 
 }
 
-void engine_service_work(struct work_struct *work)
+void engine_service_work(struct xdma_engine *engine)
 {
-	struct xdma_engine *engine;
-	unsigned long flags;
 	int rv;
+	unsigned long flags;
 
-	engine = container_of(work, struct xdma_engine, work);
-	if(engine->magic != MAGIC_ENGINE) {
-		pr_err("%s has invalid magic number %lx\n", engine->name, engine->magic);
-		return;
-	}
-
-	printk("engine_service() for %s engine %p\n", engine->name, engine);
-	
 	spin_lock_irqsave(&engine->lock, flags);
 
-	printk("engine_service() for %s engine %p\n", engine->name, engine);
 	dbg_tfr("engine_service() for %s engine %p\n", engine->name, engine);
 
 	rv = engine_service(engine, 0);
@@ -638,8 +777,6 @@ static int engine_init(struct xdma_engine *engine, struct xdma_dev *xdev, int of
 	engine->dir = dir;
 	snprintf(engine->name, sizeof(engine->name), "%d-%s%d-%s", xdev->idx, (dir == DMA_TO_DEVICE) ? "H2C" : "C2H", channel, "MM");
 	engine->desc_max = XDMA_ENGINE_XFER_MAX_DESC;
-
-	INIT_WORK(&engine->work, engine_service_work);
 
 	rv = engine_alloc_resource(engine);
 	if(rv)
