@@ -538,80 +538,26 @@ int char_sgdma_close(struct inode *inode, struct file *file)
 
 ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write)
 {
-	resource_size_t bar_start;
-	resource_size_t bar_len;
-	resource_size_t map_len;
 	int rv;
-	ssize_t res = 0;
 	struct xdma_cdev *xcdev = (struct xdma_cdev *) file->private_data;
-	struct xdma_dev *xdev = xcdev->xdev;
-	struct pci_dev *pdev_sgdma = xdev->pdev;
-	struct xdma_engine *engine;
-	struct xdma_io_cb cb;
-	struct engine_regs* io_regs = kmalloc(sizeof(struct engine_regs), GFP_KERNEL);
-	dma_addr_t resource_bus_addr;
+	struct pci_dev *pdev_sgdma = xcdev->xdev->pdev;
 	dma_addr_t desc_bus_addr = 0;
-	dma_addr_t bus_bar_1 = 0;
 	dma_addr_t buffer_bus_addr = 0;
 	struct xdma_desc *x_desc = dma_alloc_coherent(&pdev_sgdma->dev, sizeof(struct xdma_desc), &desc_bus_addr, GFP_KERNEL | GFP_USER);
-	printk("DESCRIPTOR BUFFER BUS 0x%08x VIRT ADR 0x%p\n", desc_bus_addr, x_desc);
-	void __iomem *user_buf = kmalloc(PAGE_SIZE, GFP_KERNEL | GFP_USER);
-	void __iomem *ctrl_bar = NULL;
 	void __iomem *user_buf_char = dma_alloc_coherent(&pdev_sgdma->dev, PAGE_SIZE, &buffer_bus_addr, GFP_KERNEL | GFP_USER);
+	void __iomem *ctrl_bar = pci_iomap(pdev_sgdma, 0, pci_resource_len(xdev->pdev, 0));;
 
 	memset(x_desc, 0, sizeof(struct xdma_desc));
-	// memset(io_regs, 0, sizeof(struct engine_regs));
 
 	x_desc->control = cpu_to_le32(0xAD4B0002);
-	// x_desc->control = cpu_to_le32(0xAD4B0000);
 	x_desc->bytes = cpu_to_le32(4096);
-	// engine = xcdev->engine;
 
-	// if ((write && engine->dir != DMA_TO_DEVICE) || (!write && engine->dir != DMA_FROM_DEVICE)) {
-	// 	pr_err("r/w mismatch. W %d, dir %d.\n", write, engine->dir);
-	// 	return -EINVAL;
-	// }
-
-	// printk("CHAR SGDMA funciton executing \n");
-
-	// memset(&cb, 0, sizeof(struct xdma_io_cb));
-	// cb.buf = (char __user *) buf;
-	// cb.len = count;
-	// cb.ep_addr = (u64)*pos;
-	// cb.write = write;
-
-	// rv = char_sgdma_map_user_buf_to_sgl(&cb, write);
-	// if(rv < 0)
-	// 	return rv;
-
-	// res = xdma_xfer_submit(xdev, engine->channel, write, *pos, &cb.sgt, 0, write ? h2c_timeout * 1000 : c2h_timeout * 1000);
-
-	bar_start = pci_resource_start(xdev->pdev, 0);
-	bus_bar_1 = pci_resource_start(xdev->pdev, 1);
-	bar_len = pci_resource_len(xdev->pdev, 0);
-
-	ctrl_bar = pci_iomap(pdev_sgdma, 0, bar_len);
-
+	/* Set up interrupts */
+	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x2010);
 	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x0090);
 	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x1090);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x0004);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x1004);
-	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x2010);
-	printk("-------------\n");
-	printk("-------------\n");
-	printk("-------------\n");
-
-
-
-	printk("Control register before start 1 is 0x%08x\n", ioread32(ctrl_bar + 0x0004));
-	printk("H2C Completed descriptors before start is %08x\n", ioread32(ctrl_bar + 0x0048));
-	printk("H2C Channel status before start is %08x\n", ioread32(ctrl_bar + 0x0040));
-	printk("C2H Completed descriptors before start is %08x\n", ioread32(ctrl_bar + 0x1048));
-	printk("C2H Channel status before start is %08x\n", ioread32(ctrl_bar + 0x1040));
-	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
-	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
-
-	printk("Control register before start 2 is 0x%08x\n", ioread32(ctrl_bar + 0x0004));
 
 	x_desc->next_lo = 0x00000000;
 	x_desc->next_hi = 0x00000000;
@@ -642,47 +588,19 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 
 
 
-	printk("-----------------------\n");
-	printk("-----------------------\n");
-	printk("-----------------------\n");
-	printk("-----------------------\n");
-
-	printk("Control register after start 1 is 0x%08x\n", ioread32(ctrl_bar + 0x0004));
-	printk("H2C Completed descriptors after start is %08x\n", ioread32(ctrl_bar + 0x0048));
-	printk("H2C Channel status after start is %08x\n", ioread32(ctrl_bar + 0x0040));
-	printk("C2H Completed descriptors after start is %08x\n", ioread32(ctrl_bar + 0x1048));
-	printk("C2H Channel status after start is %08x\n", ioread32(ctrl_bar + 0x1040));
-
 	if(write == 1) {
-		printk("H2C write done\n");
 		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
 		copy_from_user(user_buf_char, buf, PAGE_SIZE);
-		printk("Data write is %s\n", user_buf_char);
-		printk("BUFFER write virt addres is 0x%p bus addr is 0x%08x\n", user_buf_char, buffer_bus_addr);
 		rv = PAGE_SIZE;
 	} else {
-		printk("C2H read done\n");
 		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 		copy_to_user(buf, user_buf_char, PAGE_SIZE);
-		printk("Data read is %s\n", user_buf_char);
-		printk("BUFFER read virt addres is 0x%p bus addr is 0x%08x\n", user_buf_char, buffer_bus_addr);
 		rv = count;
 		(*pos) += count;
 	}
-	printk("-----------------------------\n");
-	printk("-----------------------------\n");
-	printk("-----------------------------\n");
-	printk("-----------------------------\n");
-	printk("-----------------------------\n");
 
-	printk("Control register after start 1 is 0x%08x\n", ioread32(ctrl_bar + 0x0004));
-	printk("H2C Completed descriptors LAST is %08x\n", ioread32(ctrl_bar + 0x0048));
 	ioread32(ctrl_bar + 0x0044);
-	printk("H2C Channel status LAST is %08x\n", ioread32(ctrl_bar + 0x0040));
-	printk("C2H Completed descriptors LAST is %08x\n", ioread32(ctrl_bar + 0x1048));
-	printk("C2H Channel status LAST is %08x\n", ioread32(ctrl_bar + 0x1040));
 	ioread32(ctrl_bar + 0x1044);
-
 
 	// Reset all registers
 	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
@@ -690,7 +608,6 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, x_desc, desc_bus_addr);
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, user_buf_char, buffer_bus_addr);
-	kfree(user_buf);
 	return rv;
 
 }
