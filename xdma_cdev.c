@@ -1,5 +1,5 @@
 #include "xdma_cdev.h"
-#include "xdma_engine.h"
+#include "xdma_lib.h"
 
 unsigned int h2c_timeout = 10;
 module_param(h2c_timeout, uint, 0644);
@@ -9,52 +9,6 @@ unsigned int c2h_timeout = 10;
 module_param(c2h_timeout, uint, 0644);
 MODULE_PARM_DESC(c2h_timeout, "C2H sgdma timeout in seconds, default is 10 sec.");
 
-int xcdev_check(const char *fname, struct xdma_cdev *xcdev, bool check_engine)
-{
-	struct xdma_dev *xdev;
-
-	if(!xcdev || xcdev->magic != MAGIC_CHAR) {
-		pr_info("%s, xcdev 0x%p, magic 0x%lx.\n", fname, xcdev, xcdev ? xcdev->magic : 0xFFFFFFFF);
-		return -EINVAL;
-	}
-
-	xdev = xcdev->xdev;
-	if (!xdev || xdev->magic != MAGIC_DEVICE) {
-		pr_info("%s, xdev 0x%p, magic 0x%lx.\n", fname, xdev, xdev ? xdev->magic : 0xFFFFFFFF);
-		return -EINVAL;
-	}
-
-	if(check_engine) {
-		struct xdma_engine *engine = xcdev->engine;
-		if(!engine || engine->magic != MAGIC_ENGINE) {
-			pr_info("%s, engine 0x%p, magic 0x%lx.\n", fname, engine, engine ? engine->magic : 0xFFFFFFFF);
-			return -EINVAL;
-		}
-	}
-
-	return 0;
-}
-
-static int check_transfer_align(struct xdma_engine *engine, const char __user *buf, size_t count, loff_t pos, int sync)
-{
-	if(!engine) {
-		pr_err("Invalid DMA engine \n");
-		return -EINVAL;
-	}
-
-	if(engine->non_incr_addr) {
-		int buf_lsb = (int)((uintptr_t) buf) & (engine->addr_align -1);
-		size_t len_lsb = count & ((size_t)engine->len_granularity - 1);
-		int pos_lsb = (int)pos & (engine->addr_align - 1);
-
-		dbg_tfr("AXI ST or MM non-incremental");
-		dbg_tfr("buf_lsb = %d, pos_lsb = %d, len_lsb =  %ld\n", buf_lsb, pos_lsb, len_lsb);
-	} else {
-
-	}
-
-	return 0;
-}
 
 static int xdma_desc_control_set(struct xdma_desc *first, u32 control_field)
 {
@@ -125,292 +79,6 @@ static void xdma_desc_set(struct xdma_desc *desc, dma_addr_t rc_bus_addr, u64 ep
 	}
 }
 
-static int transfer_build(struct xdma_engine *engine, struct xdma_request_cb *req, struct xdma_transfer *xfer, unsigned int desc_max)
-{
-	struct sw_desc *sdesc = &(req->sdesc[req->sw_desc_idx]);
-	int i = 0;
-	int j = 0;
-	dma_addr_t bus = xfer->res_bus;
-
-	printk("DESC MAX is %d\n", desc_max);
-	for(; i < desc_max; i++, j++, sdesc++) {
-		xdma_desc_set(xfer->desc_virt + j, sdesc->addr, req->ep_addr, sdesc->len, xfer->dir);
-
-		xfer->len += sdesc->len;
-
-		if(!engine->non_incr_addr)
-			req->ep_addr += sdesc->len;
-
-	}
-
-	req->sw_desc_idx += desc_max;
-	return 0;
-}
-
-static int transfer_abort(struct xdma_engine *engine, struct xdma_transfer *transfer)
-{
-	struct xdma_transfer *head;
-
-	head = list_entry(engine->transfer_list.next, struct xdma_transfer, entry);
-	if(head == transfer)
-		list_del(engine->transfer_list.next);
-	else
-		pr_info("engine %s, transfer 0x%p NOT found, 0x%p.\n", engine->name, transfer, head);
-
-	if (transfer->state == TRANSFER_STATE_SUBMITTED)
-		transfer->state = TRANSFER_STATE_ABORTED;
-
-	return 0;
-}
-
-static int transfer_init(struct xdma_engine *engine, struct xdma_request_cb *req, struct xdma_transfer *xfer)
-{
-	unsigned int desc_max = min_t(unsigned int, req->sw_desc_cnt - req->sw_desc_idx, engine->desc_max);
-
-	int i = 0;
-	int last = 0;
-	u32 control;
-	unsigned long flags;
-
-	memset(xfer, 0, sizeof(*xfer));
-
-	xfer->dir = engine->dir;
-	xfer->desc_virt = engine->desc + engine->desc_idx;
-	xfer->desc_bus = engine->desc_bus + (sizeof(struct xdma_desc) * engine->desc_idx);
-	xfer->desc_index = engine->desc_idx;
-
-	if((engine->desc_idx + desc_max) >= engine->desc_max)
-		desc_max = engine->desc_max - engine->desc_idx;
-
-	transfer_desc_init(xfer, desc_max);
-
-	transfer_build(engine, req, xfer, desc_max);
-
-	last = desc_max - 1;
-
-	control = XDMA_DESC_STOPPED;
-	control |= XDMA_DESC_EOP;
-	control |= XDMA_DESC_COMPLETED;
-	xdma_desc_control_set(xfer->desc_virt + last, control);
-
-	xfer->desc_num = desc_max;
-	engine->desc_idx = (engine->desc_idx + desc_max) % engine->desc_max;
-	engine->desc_used += desc_max;
-
-	for(i = 0; i < xfer->desc_num; i++) {
-		u32 next_adj = xdma_get_next_adj(xfer->desc_num - i - 1, (xfer->desc_virt + i)->next_lo);
-		xdma_desc_adjacent(xfer->desc_virt + i, next_adj);
-	}
-
-	return 0;
-}
-
-static int transfer_queue(struct xdma_engine *engine, struct xdma_transfer *transfer)
-{
-	int rv = 0;
-	struct xdma_transfer *transfer_started;
-	struct xdma_dev *xdev;
-	unsigned long flags;
-
-	if(!engine) {
-		pr_err("dma engine NULL \n");
-		return -EINVAL;
-	}
-
-	if(!engine->xdev){
-		pr_err("Invalid xdev \n");
-		return -EINVAL;
-	}
-
-	if(!transfer){
-		pr_err("%s Invalid DMA transfer\n", engine->name);
-		return -EINVAL;
-	}
-
-	if(transfer->desc_num == 0){
-		pr_err("%s void descriptors in the transfer list\n", engine->name);
-		return -EINVAL;
-	}
-
-	xdev = engine->xdev;
-
-	printk("Transfer queued\n");
-	transfer->state = TRANSFER_STATE_SUBMITTED;
-	list_add_tail(&transfer->entry, &engine->transfer_list);
-
-	if(!engine->running) {
-		transfer_started = engine_start(engine);
-		if(!transfer_started){
-			pr_err("Failed to start dma engine\n");
-			goto shutdown;
-		}
-		dbg_tfr("transfer=0x%p started %s engine with transfer 0x%p.\n", transfer, engine->name, transfer_started);
-	} else {
-		dbg_tfr("transfer=0x%p queued, with %s engine running.\n", transfer, engine->name);
-	}
-
-shutdown:
-	return rv;
-}
-
-ssize_t xdma_xfer_submit(void *dev_hndl, int channel, bool write, u64 ep_addr, struct sg_table *sgt, bool dma_mapped, int timeout_ms)
-{
-	struct xdma_dev *xdev = (struct xdma_dev *) dev_hndl;
-	struct xdma_engine *engine;
-	int rv = 0, tfer_idx = 0, i;
-	ssize_t done = 0;
-	struct scatterlist *sg = sgt->sgl;
-	int nents;
-	enum dma_data_direction dir = write ? DMA_TO_DEVICE : DMA_FROM_DEVICE;
-	struct xdma_request_cb *req = NULL;
-
-	if(!dev_hndl)
-		return -EINVAL;
-
-	if(write == 1) {
-		if(channel >= xdev->h2c_channel_max){
-			pr_err("H2C channel %d >= %d.\n", channel, xdev->h2c_channel_max);
-			return -EINVAL;
-		}
-		engine = &xdev->engine_h2c[channel];
-	} else if ( write == 0 ) {
-		if(channel >= xdev->c2h_channel_max){
-			pr_err("H2C channel %d >= %d.\n", channel, xdev->c2h_channel_max);
-			return -EINVAL;
-		}
-		engine = &xdev->engine_c2h[channel];
-	}
-
-	if(!engine){
-		pr_err("dma engine NULL\n");
-		return -EINVAL;
-	}
-
-
-	printk("ENGINE DESC BUS is 0x%08x\n", engine->desc_bus);
-
-	if(engine->magic != MAGIC_ENGINE){
-		pr_err("%s has invalid magic number %lx\n", engine->name, engine->magic);
-		return -EINVAL;
-	}
-
-	xdev = engine->xdev;
-
-	if(engine->dir != dir) {
-		pr_info("0x%p, %s, %d, W %d, 0x%x/0x%x mismatch.\n", engine, engine->name, channel, write, engine->dir, dir);
-		return -EINVAL;
-	}
-
-	if(!dma_mapped) {
-		nents = dma_map_sg(&xdev->pdev->dev, sg, sgt->orig_nents, dir);
-		if (!nents) {
-			pr_info("map sgl failed, sgt 0x%p.\n", sgt);
-			return -EIO;
-		}
-		sgt->nents = nents;
-	} else {
-		if (!sgt->nents) {
-			pr_err("sg table has invalid number of entries 0x%p.\n", sgt);
-			return -EIO;
-		}
-	}
-
-	req = xdma_init_request(sgt, ep_addr);
-	if (!req) {
-		rv = -ENOMEM;
-		goto unmap_sgl;
-	}
-
-	dbg_tfr("%s, len %u sg cnt %u.\n", engine->name, req->total_len, req->sw_desc_cnt);
-
-	sg = sgt->sgl;
-	nents = req->sw_desc_cnt;
-
-	while(nents) {
-		unsigned long flags;
-		struct xdma_transfer *xfer;
-
-		rv = transfer_init(engine, req, &req->tfer[0]);
-		if(rv < 0) {
-			goto unmap_sgl;
-		}	
-		xfer = &req->tfer[0];
-
-		if(!dma_mapped)
-			xfer->flags = XFER_FLAG_NEED_UNMAP;
-
-		nents -= xfer->desc_num;
-		if(!nents) {
-			xfer->last_in_request = 1;
-			xfer->sgt = sgt;
-		}
-
-		dbg_tfr("xfer, %u, ep 0x%llx, done %lu, sg %u/%u.\n", xfer->len, req->ep_addr, done, req->sw_desc_idx, req->sw_desc_cnt);
-
-	    rv = transfer_queue(engine, xfer);
-	    if(rv < 0){
-	    	pr_info("unable to submit %s, %d.\n", engine->name, rv);
-	    	goto unmap_sgl;
-	    }
-
-	    printk("State is %d\n", xfer->state);
-	    switch(xfer->state) {
-	    case TRANSFER_STATE_COMPLETED:
-
-	    	rv = 0;
-	    	dbg_tfr("transfer %p, %u, ep 0x%llx compl, +%lu.\n", xfer, xfer->len, req->ep_addr - xfer->len, done);
-	    	done += xfer->len;
-	    	break;
-
-	    case TRANSFER_STATE_FAILED:
-
-	    	pr_info("xfer 0x%p,%u, failed, ep 0x%llx.\n", xfer, xfer->len, req->ep_addr - xfer->len);
-			rv = -EIO;
-			break;
-
-		default:
-			pr_info("xfer 0x%p, %u, s 0x%x timed out, ep 0x%llx.\n", xfer, xfer->len, xfer->state, req->ep_addr);
-			rv = engine_status_read(engine, 0, 1);
-			if(rv < 0) {
-				pr_err("Failed to read engine status \n");
-			} else if (rv == 0) {
-				rv = transfer_abort(engine, xfer);
-				if(rv < 0) {
-					pr_err("Failed to stop transfer\n");
-				} else if(rv == 0) {
-					rv = xdma_engine_stop(engine);
-					if(rv < 0)
-						pr_err("Failed to stop engine\n");
-				}
-			}
-			rv = -ERESTARTSYS;
-			break;
-
-	    }
-
-	    engine->desc_used -= xfer->desc_num;
-
-	    transfer_destroy(xdev, xfer);
-
-	    tfer_idx++;
-
-	    if(rv < 0)
-	    	goto unmap_sgl;
-
-	}
-
-unmap_sgl:
-	if(!dma_mapped && sgt->nents) {
-		dma_unmap_sg(&xdev->pdev->dev, sgt->sgl, sgt->orig_nents, dir);
-		sgt->nents = 0;
-	}
-
-	if(req)
-		xdma_request_free(req);
-
-	return done ? done : rv;
-
-}
 
 /* funtions for file operations */
 
@@ -421,10 +89,6 @@ int char_open(struct inode *inode, struct file *file)
 	struct xdma_cdev *xcdev;
 
 	xcdev = container_of(inode->i_cdev, struct xdma_cdev, cdev);
-	if(xcdev->magic != MAGIC_CHAR) {
-		pr_err("xcdev 0x%p inode 0x%lx magic mismatch 0x%lx\n", xcdev, inode->i_ino, xcdev->magic);
-		return -EINVAL;
-	}	
 
 	file->private_data = xcdev;
 
@@ -441,15 +105,9 @@ int char_close(struct inode *inode, struct file *file)
 		return -EINVAL;
 	}
 
-	if(xcdev->magic != MAGIC_CHAR) {
-		pr_err("xcdev 0x%p magic mismatch 0x%lx\n", xcdev, xcdev->magic);
-		return -EINVAL;
-	}
-
 	xdev = xcdev->xdev;
 	if (!xdev) {
-		pr_err("char device with inode 0x%lx xdev NULL\n",
-			inode->i_ino);
+		pr_err("char device with inode 0x%lx xdev NULL\n", inode->i_ino);
 		return -EINVAL;
 	}
 
@@ -514,24 +172,15 @@ ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count,
 int char_sgdma_open(struct inode *inode, struct file *file)
 {
 	struct xdma_cdev *xcdev;
-	struct xdma_engine *engine;
-
-	printk("SGDMA device opened\n");
 	char_open(inode, file);
 
 	xcdev = (struct xdma_cdev *) file->private_data;
-	engine = xcdev->engine;
 
 	return 0;
 }
 
 int char_sgdma_close(struct inode *inode, struct file *file)
 {
-	struct xdma_cdev *xcdev = (struct xdma_cdev *)file->private_data;
-	struct xdma_engine *engine;
-	int rv;
-
-	engine = xcdev->engine;
 	
 	return 0;
 }
@@ -634,33 +283,33 @@ void xdma_cdev_cleanup(void)
 		class_destroy(g_xdma_class);
 }
 
-void xpdev_destroy_interfaces(struct xdma_pci_dev *xpdev)
+void xdev_destroy_interfaces(struct xdma_dev *xdev)
 {
 	int i = 0;
 	int rv;
 
-	if(xpdev_flag_test(xpdev, XDF_CDEV_SG)){
-		for(i = 0; i < xpdev->h2c_channel_max; i++) {
-			rv = destroy_xcdev(&xpdev->sgdma_h2c_cdev[i]);
+	if(xdev_flag_test(xdev, XDF_CDEV_SG)){
+		for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++) {
+			rv = destroy_xcdev(&xdev->sgdma_h2c_cdev[i]);
 			if(rv < 0)
 				pr_err("Failed to destroy h2c device xcdev %d error : 0x%x\n", i, rv);
 		}
-		for(i = 0; i < xpdev->c2h_channel_max; i++) {
-			rv = destroy_xcdev(&xpdev->sgdma_c2h_cdev[i]);
+		for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++) {
+			rv = destroy_xcdev(&xdev->sgdma_c2h_cdev[i]);
 			if(rv < 0)
 				pr_err("Failed to destroy c2h device xcdev %d error : 0x%x\n", i, rv);
 		}
 
 	}
 
-	if (xpdev_flag_test(xpdev, XDF_CDEV_CTRL)) {
-		rv = destroy_xcdev(&xpdev->ctrl_cdev);
+	if (xdev_flag_test(xdev, XDF_CDEV_CTRL)) {
+		rv = destroy_xcdev(&xdev->ctrl_cdev);
 		if (rv < 0)
 			pr_err("Failed to destroy user cdev %d error 0x%x\n", i, rv);
 	}
 
-	if(xpdev->major)
-		unregister_chrdev_region(MKDEV(xpdev->major, XDMA_MINOR_BASE), XDMA_MINOR_COUNT);
+	if(xdev->major)
+		unregister_chrdev_region(MKDEV(xdev->major, XDMA_MINOR_BASE), XDMA_MINOR_COUNT);
 }
 
 void cdev_sgdma_init(struct xdma_cdev *xcdev)
@@ -676,10 +325,8 @@ void cdev_ctrl_init(struct xdma_cdev *xcdev)
 static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type)
 {
 	struct xdma_dev *xdev = xcdev->xdev;
-	struct xdma_engine *engine = xcdev->engine;
-	int last_param = engine ? engine->channel : 0;
 
-	xcdev->sys_device = device_create(g_xdma_class, &xdev->pdev->dev, xcdev->cdevno, NULL, devnode_names[type], xdev->idx, last_param);
+	xcdev->sys_device = device_create(g_xdma_class, &xdev->pdev->dev, xcdev->cdevno, NULL, devnode_names[type], xdev->idx, 0);
 
 	if(!xcdev->sys_device) {
 		pr_err("device create(%s) failed \n", devnode_names[type]);
@@ -693,10 +340,6 @@ static int destroy_xcdev(struct xdma_cdev *cdev)
 {
 	if(!cdev) {
 		pr_warn("cdev NULL.\n");
-		return -EINVAL;
-	}
-	if (cdev->magic != MAGIC_CHAR) {
-		pr_warn("cdev 0x%p magic mismatch 0x%lx\n", cdev, cdev->magic);
 		return -EINVAL;
 	}
 
@@ -727,13 +370,12 @@ static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar,
 {
 	int rv;
 	int minor;
-	struct xdma_dev *xdev = xdev;
 	dev_t dev;
 
 	rv = alloc_chrdev_region(&dev, XDMA_MINOR_BASE, XDMA_MINOR_COUNT, XDMA_NODE_NAME);
+	minor = MINOR(dev);
 
-	xcdev->major = MAJOR(dev);
-	xcdev->magic = MAGIC_CHAR;
+	xdev->major = MAJOR(dev);
 	xcdev->cdev.owner = THIS_MODULE;
 	xcdev->xdev = xdev;
 	xcdev->bar = bar;
@@ -741,29 +383,27 @@ static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar,
 	switch(type) {
 	case CHAR_USER:
 	case CHAR_CTRL:
-		minor = type;
 		cdev_ctrl_init(xcdev);
 		break;
 	case CHAR_XDMA_H2C:
-		minor = 32 + engine->channel;
 		cdev_sgdma_init(xcdev);
 		break;
 	case CHAR_XDMA_C2H:
-		minor = 36 + engine->channel;
 		cdev_sgdma_init(xcdev);
 		break;
 	default:
 		pr_info("type 0x%x NOT supported.\n", type);
 		return -EINVAL;
 	}
-	xcdev->cdevno = MKDEV(xcdev->major, minor);
+
+	xcdev->cdevno = MKDEV(xdev->major, minor);
 	rv = cdev_add(&xcdev->cdev, xcdev->cdevno, 1);
 	if(rv < 0) {
 		pr_err("cdev_add failed %d, type 0x%x. \n", rv, type);
 		goto unregister_region;
 	}
 
-	dbg_init("xcdev 0x%p, %u:%u, type 0x%x.\n", xcdev, xcdev->major, minor, type);
+	dbg_init("xcdev 0x%p, %u:%u, type 0x%x.\n", xcdev, xdev->major, minor, type);
 
 	if(g_xdma_class) {
 		rv = create_sys_device(xcdev, type);
@@ -781,62 +421,52 @@ static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar,
 }
 
 
-static inline void xpdev_flag_set(struct xdma_dev *xdev, enum xpdev_flags_bits fbit)
+static inline void xdev_flag_set(struct xdma_dev *xdev, enum xdev_flags_bits fbit)
 {
 	xdev->flags |= 1 << fbit;
 }
 
-static inline int xpdev_flag_test(struct xdma_pci_dev *xpdev, enum xpdev_flags_bits fbit)
+static inline int xdev_flag_test(struct xdma_dev *xdev, enum xdev_flags_bits fbit)
 {
-	return xpdev->flags & (1 << fbit);
+	return xdev->flags & (1 << fbit);
 }
 
 int xdma_create_interfaces(struct xdma_dev *xdev)
 {
-	struct xdma_engine *engine;
 	int i;
 	int rv = 0;
 
 	/* initialize control character device */
-	rv = create_xcdev(xdev, &xpdev->ctrl_cdev, xdev->config_bar_idx, NULL, CHAR_CTRL);
+	rv = create_xcdev(xdev, &xdev->ctrl_cdev, xdev->config_bar_idx, CHAR_CTRL);
 	if(rv < 0) {
 		pr_err("create xdma chardev failed \n");
 		goto fail;
 	}
-	xpdev_flag_set(xdev, XDF_CDEV_CTRL);
+	xdev_flag_set(xdev, XDF_CDEV_CTRL);
 
-	for(i = 0; i < xpdev->h2c_channel_max; i++) {
-		engine = &xdev->engine_h2c[i];
+	for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++) {
 
-		if(engine->magic != MAGIC_ENGINE)
-			continue;
-
-
-		rv = create_xcdev(xpdev, &xpdev->sgdma_h2c_cdev[i], i, engine, CHAR_XDMA_H2C);
+		rv = create_xcdev(xdev, &xdev->sgdma_h2c_cdev[i], i, CHAR_XDMA_H2C);
 		if(rv < 0) {
 			pr_err("create char h2c %d failed, %d.\n", i, rv);
 			goto fail;
 		}
 	}
 
-	for(i = 0; i < xpdev->c2h_channel_max; i++) {
-		engine = &xdev->engine_c2h[i];
+	for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++) {
 
-		if(engine->magic != MAGIC_ENGINE)
-			continue;
-
-		rv = create_xcdev(xpdev, &xpdev->sgdma_c2h_cdev[i], i, engine, CHAR_XDMA_C2H);
+		rv = create_xcdev(xdev, &xdev->sgdma_c2h_cdev[i], i, CHAR_XDMA_C2H);
 		if(rv < 0) {
 			pr_err("create char c2h %d failed, %d.\n", i, rv);
 			goto fail;
 		}
 	}
-	xpdev_flag_set(xpdev, XDF_CDEV_SG);
+	xdev_flag_set(xdev, XDF_CDEV_SG);
 
 	return 0;
 
 	fail:
 		rv = -1;
-		xpdev_destroy_interfaces(xpdev);
+		xdev_destroy_interfaces(xdev);
 		return rv;
 }

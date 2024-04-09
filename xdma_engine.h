@@ -25,7 +25,7 @@
 #define XDMA_DESC_BLEN_BITS	28
 #define XDMA_DESC_BLEN_MAX	((1 << (XDMA_DESC_BLEN_BITS)) - 1)
 
-void *xdma_device_open(const char* modname, struct pci_dev* pdev);
+struct xdma_dev *xdma_device_open(const char* modname, struct pci_dev* pdev);
 
 static struct xdma_transfer *engine_transfer_completion(struct xdma_engine *engine, struct xdma_transfer *transfer);
 static struct xdma_transfer *engine_service_final_transfer(struct xdma_engine *engine, struct xdma_transfer *transfer, u32 *pdesc_completed);
@@ -38,7 +38,6 @@ void char_sgdma_unmap_user_buf(struct xdma_io_cb *cb, bool write);
 int char_sgdma_map_user_buf_to_sgl(struct xdma_io_cb *cb, bool write);
 u32 xdma_get_next_adj(unsigned int remaining, u32 next_lo);
 void remove_engines(struct xdma_dev *xdev);
-struct xdma_pci_dev *xpdev_alloc(struct pci_dev *);
 void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev);
 void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask);
 void user_interrupts_disable(struct xdma_dev *xdev, u32 mask);

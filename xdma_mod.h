@@ -134,7 +134,7 @@ struct interrupt_regs {
 	u32 channel_msi_vector[8];
 }__packed;
 
-struct engine_regs {
+struct xdma_regs {
 	u32 identifier;
 	u32 control;
 	u32 control_w1s;
@@ -163,17 +163,6 @@ struct engine_regs {
 	u32 perf_pnd_hi;
 } __packed;
 
-struct engine_sgdma_regs {
-	u32 identifier;
-	u32 reserved_1[31];	/* padding */
-
-	/* bus address to first descriptor in Root Complex Memory */
-	u32 first_desc_lo;
-	u32 first_desc_hi;
-	/* number of adjacent descriptors at first_desc */
-	u32 first_desc_adjacent;
-	u32 credits;
-}__packed;
 
 
 struct xdma_desc {
@@ -211,8 +200,6 @@ struct xdma_engine {
 	u8 addr_bits;		/* HW datapath address width */
 
 	/* HW register address offsets */
-	struct engine_regs *regs;
-	struct engine_sgdma_regs *sgdma_regs;
 
 	dma_addr_t desc_bus;
 	struct xdma_desc *desc;
@@ -235,6 +222,16 @@ struct xdma_engine {
 	spinlock_t lock;	
 	wait_queue_head_t shutdown_wq;	
 };
+
+struct xdma_cdev {
+	struct xdma_dev *xdev;
+	struct cdev cdev;
+	dev_t cdevno;
+	int bar;
+	unsigned long base;
+	struct device *sys_device;
+};
+
 
 struct xdma_dev {
 	const char *mod_name;
@@ -259,6 +256,7 @@ struct xdma_dev {
 	int user_max;
 	int c2h_channel_max;
 	int h2c_channel_max;
+	int major;
 
 	/* PCIe BAR managment */
 	u32 mask_irq_h2c;
@@ -271,34 +269,10 @@ struct xdma_dev {
 	struct xdma_cdev ctrl_cdev;
 	struct xdma_cdev sgdma_c2h_cdev[XDMA_CHANNEL_NUM_MAX];
 	struct xdma_cdev sgdma_h2c_cdev[XDMA_CHANNEL_NUM_MAX]; 
+	struct xdma_regs *regs;
 
-};
 
-struct xdma_cdev {
-	struct xdma_dev *xdev;
-	struct cdev cdev;
-	dev_t cdevno;
-	int major;
-	int bar;
-	unsigned long base;
-	struct device *sys_device;
-};
 
-struct xdma_pci_dev {
-	struct pci_dev *pdev;
-	struct xdma_dev *xdev;
-	struct xdma_cdev ctrl_cdev;
-	struct xdma_cdev sgdma_c2h_cdev[XDMA_CHANNEL_NUM_MAX];
-	struct xdma_cdev sgdma_h2c_cdev[XDMA_CHANNEL_NUM_MAX]; 
-	int major;
-	int user_max;
-	int c2h_channel_max;
-	int h2c_channel_max;
-
-	struct xdma_cdev user_cdev;
-	unsigned int flags;
-	
-	void *data;
 };
 
 struct xdma_transfer {

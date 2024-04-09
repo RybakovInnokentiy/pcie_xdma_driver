@@ -9,8 +9,6 @@ static struct xdma_dev *alloc_dev_instance(struct pci_dev *);
 static void unmap_bars(struct xdma_dev *, struct pci_dev *);
 static int map_single_bar(struct xdma_dev *, struct pci_dev *, int);
 static int map_bars(struct xdma_dev *, struct pci_dev *);
-static int get_engine_channel_id(struct engine_regs *);
-static int get_engine_id(struct engine_regs *);
 static int engine_init(struct xdma_engine *engine, struct xdma_dev *xdev,  int offset, enum dma_data_direction dir, int channel);
 static void engine_free_resource(struct xdma_engine *engine);
 static int engine_alloc_resource(struct xdma_engine *engine);
@@ -147,11 +145,6 @@ static int engine_start_mode_config(struct xdma_engine *engine)
 	if(engine->non_incr_addr)
 		w |= (u32)XDMA_CTRL_NON_INCR_ADDR;
 
-	write_register(w, &engine->regs->control, (unsigned long)(&engine->regs->control) - (unsigned long)(&engine->regs));
-
-	w = read_register(&engine->regs->status);
-	dbg_tfr("ioread32(0x%p) = 0x%08x (dummy read flushes writes).\n", &engine->regs->status, w);
-
 	return 0;
 }
 
@@ -167,8 +160,6 @@ int xdma_engine_stop(struct xdma_engine *engine)
 	w |= (u32)XDMA_CTRL_IE_DESC_STOPPED;
 	w |= (u32)XDMA_CTRL_IE_DESC_COMPLETED;
 
-	write_register(w, &engine->regs->control, (unsigned long)(&engine->regs->control) - (unsigned long)(&engine->regs));
-
 	engine->running = 0;
 
 	return 0;
@@ -182,11 +173,6 @@ int engine_status_read(struct xdma_engine *engine, bool clear, bool dump)
 		pr_err("dma engine NULL\n");
 		return -EINVAL;
 	}
-
-	if (clear)
-		engine->status = read_register(&engine->regs->status_rc);
-	else
-		engine->status = read_register(&engine->regs->status);
 
 	return rv;
 }
@@ -217,15 +203,12 @@ struct xdma_transfer *engine_start(struct xdma_engine *engine)
 
 	w = cpu_to_le32(PCI_DMA_L(transfer->desc_bus));
 	printk("W VAlUE LOW is 0x%08x\n", w);
-	write_register(w, &engine->sgdma_regs->first_desc_lo, (unsigned long)(&engine->sgdma_regs->first_desc_lo) - (unsigned long)(&engine->sgdma_regs));
 
 	w = cpu_to_le32(PCI_DMA_H(transfer->desc_bus));
 	printk("W VAlUE HIGH is 0x%08x\n", w);
-	write_register(w, &engine->sgdma_regs->first_desc_hi, (unsigned long)(&engine->sgdma_regs->first_desc_hi) - (unsigned long)(&engine->sgdma_regs));
 
 	next_adj = xdma_get_next_adj(transfer->desc_adjacent, cpu_to_le32(PCI_DMA_L(transfer->desc_bus)));
 
-	write_register(next_adj, &engine->sgdma_regs->first_desc_adjacent, (unsigned long)(&engine->sgdma_regs->first_desc_adjacent) - (unsigned long)(&engine->sgdma_regs));
 
 	rv = engine_start_mode_config(engine);
 	if(rv < 0) {
@@ -310,22 +293,6 @@ struct xdma_request_cb *xdma_init_request(struct sg_table *sgt, u64 ep_addr)
 	req->sw_desc_cnt = j;
 
 	return req;
-
-}
-
-struct xdma_pci_dev *xpdev_alloc(struct pci_dev *pdev)
-{
-        struct xdma_pci_dev *xpdev = kmalloc(sizeof(*xpdev), GFP_KERNEL);
-        if(!xpdev)
-                return NULL;
-        memset(xpdev, 0, sizeof(*xpdev));
-
-        xpdev->pdev = pdev;
-        xpdev->user_max = MAX_USER_IRQ;
-        xpdev->c2h_channel_max = XDMA_CHANNEL_NUM_MAX;
-        xpdev->h2c_channel_max = XDMA_CHANNEL_NUM_MAX;
-
-        return xpdev;
 
 }
 
@@ -427,33 +394,6 @@ static int map_bars(struct xdma_dev *xdev, struct pci_dev *pdev)
 
 }
 
-static int get_engine_channel_id(struct engine_regs *regs)
-{
-	int value;
-
-	if (!regs) {
-		pr_err("Invalid engine registers\n");
-		return -EINVAL;
-	}
-
-	value = read_register(&regs->identifier);
-
-	return (value & 0x00000f00U) >> 8;
-}
-
-static int get_engine_id(struct engine_regs *regs)
-{
-	int value;
-
-	if(!regs) {
-		pr_err("Invalid engine register \n");
-		return -EINVAL;
-	}
-
-	value = read_register(&regs->identifier);
- 
-	return (value & 0xffff0000U) >> 8;
-}
 
 int engine_service_shutdown(struct xdma_engine *engine)
 {
@@ -614,8 +554,6 @@ int engine_service(struct xdma_engine *engine, int desc_writeback)
 		}
 	}
 
-	if(!desc_count)
-		desc_count = read_register(&engine->regs->completed_desc_count);
 
 	dbg_tfr("%s wb 0x%x, desc_count %u, err %u, dequeued %u.\n", engine->name, desc_writeback, desc_count, err_flag, engine->desc_dequeued);
 
@@ -675,8 +613,6 @@ static int engine_init(struct xdma_engine *engine, struct xdma_dev *xdev, int of
 	engine->channel = channel;
 	engine->irq_bitmask = (1 << XDMA_ENG_IRQ_NUM) - 1;
 	engine->xdev = xdev;
-	engine->regs = xdev->bar[xdev->config_bar_idx] + offset;
-	engine->sgdma_regs = xdev->bar[xdev->config_bar_idx] + offset + SGDMA_OFFSET_FROM_CHANNEL;
 
 	engine->dir = dir;
 	snprintf(engine->name, sizeof(engine->name), "%d-%s%d-%s", xdev->idx, (dir == DMA_TO_DEVICE) ? "H2C" : "C2H", channel, "MM");
@@ -729,7 +665,6 @@ static void engine_alignments(struct xdma_engine *engine)
 	u32 granularity_bytes;
 	u32 address_bits;
 
-	w = read_register(&engine->regs->alignments);
 	align_bytes = (w & 0x00ff0000U) >> 16;
 	granularity_bytes = (w & 0x0000ff00U) >> 8;
 	address_bits = (w & 0x000000ffU);
@@ -749,8 +684,6 @@ static int engine_init_regs(struct xdma_engine *engine)
 {
 	u32 reg_value;
 
-	write_register(XDMA_CTRL_NON_INCR_ADDR, &engine->regs->control_w1c, (unsigned long) (&engine->regs->control_w1c) - (unsigned long) (&engine->regs));
-
 	engine_alignments(engine);
 
 	reg_value = XDMA_CTRL_IE_DESC_ALIGN_MISMATCH;
@@ -760,8 +693,6 @@ static int engine_init_regs(struct xdma_engine *engine)
 	reg_value |= XDMA_CTRL_IE_DESC_ERROR;
 	reg_value |= XDMA_CTRL_IE_DESC_STOPPED;
 	reg_value |= XDMA_CTRL_IE_DESC_COMPLETED;
-
-	write_register(reg_value, &engine->regs->interrupt_enable_mask, (unsigned long)(&engine->regs->interrupt_enable_mask) - (unsigned long)(&engine->regs));
 
 	engine->interrupt_enable_mask_value = reg_value;
 
@@ -783,7 +714,6 @@ static int engine_destroy(struct xdma_dev *xdev, struct xdma_engine *engine)
 	dbg_sg("Shutting down engine %s%d\n", engine->name, engine->channel);
 
 	/* Disable interrupts to stop processing new events during shutdown */
-	write_register(0x0, &engine->regs->interrupt_enable_mask, (unsigned long)(&engine->regs->interrupt_enable_mask) - (unsigned long)(&engine->regs));
 
 	engine_free_resource(engine);
 
@@ -843,9 +773,6 @@ static int probe_for_engine(struct xdma_dev *xdev, enum dma_data_direction dir, 
 		engine = &xdev->engine_c2h[channel];
 	}
 
-	regs = xdev->bar[xdev->config_bar_idx] + offset;
-	engine_id = get_engine_id(regs);
-	channel_id = get_engine_channel_id(regs);
 
 	rv = engine_init(engine, xdev, offset, dir, channel);
 	if(rv != 0) {
@@ -1095,7 +1022,26 @@ err_out:
 	return rv;
 }
 
-void *xdma_device_open(const char *mname, struct pci_dev *pdev)
+int xdma_register_init(struct xdma_dev* xdev)
+{
+	int rv;
+	xdev->regs = xdev->bar[xdev->config_bar_idx];
+	u32 reg_value;
+	write_register(XDMA_CTRL_NON_INCR_ADDR, &xdev->regs->control_w1c, 0);
+
+	reg_value = XDMA_CTRL_IE_DESC_ALIGN_MISMATCH;
+	reg_value |= XDMA_CTRL_IE_MAGIC_STOPPED;
+	reg_value |= XDMA_CTRL_IE_MAGIC_STOPPED;
+	reg_value |= XDMA_CTRL_IE_READ_ERROR;
+	reg_value |= XDMA_CTRL_IE_DESC_ERROR;
+	reg_value |= XDMA_CTRL_IE_DESC_STOPPED;
+	reg_value |= XDMA_CTRL_IE_DESC_COMPLETED;
+
+	write_register(reg_value, &xdev->regs->interrupt_enable_mask, 0);
+	return rv;
+}
+
+struct xdma_dev *xdma_device_open(const char *mname, struct pci_dev *pdev)
 {
 	struct xdma_dev *xdev = NULL;
 	int rv = 0;
@@ -1103,6 +1049,7 @@ void *xdma_device_open(const char *mname, struct pci_dev *pdev)
 	xdev = alloc_dev_instance(pdev);
 	if(!xdev)
 		return NULL;
+	
 	xdev->mod_name = DRV_NAME;
 	xdev->user_max = MAX_USER_IRQ;
 	xdev->h2c_channel_max = XDMA_CHANNEL_NUM_MAX;
@@ -1131,7 +1078,11 @@ void *xdma_device_open(const char *mname, struct pci_dev *pdev)
 		return -EINVAL;
 	}
 
-	rv = probe_engines(xdev);
+	// rv = probe_engines(xdev);
+	// if(rv)
+	// 	goto err_mask;
+
+	rv = xdma_register_init(xdev);
 	if(rv)
 		goto err_mask;
 
@@ -1148,7 +1099,7 @@ void *xdma_device_open(const char *mname, struct pci_dev *pdev)
 
 	xdma_device_flag_clear(xdev, XDEV_FLAG_OFFLINE);
 
-	return (void *) xdev;
+	return xdev;
 
 	err_msix:
 		disable_msi_msix(xdev, pdev);

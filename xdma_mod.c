@@ -1,18 +1,12 @@
 #include "xdma_cdev.h"
-#include "xdma_engine.h"
+#include "xdma_lib.h"
 #include "xdma_mod.h"
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Raitec");
 
-static int xpdev_cnt;
 static struct class* xdmadev_class = NULL;
 static int dev_major = 0;
-void __iomem *hw_ptr_global_0 = NULL;
-void __iomem *hw_ptr_global_1 = NULL;
-unsigned long bar_0_hw_global = 0;
-unsigned long bar_1_hw_global = 0;
-static unsigned int desc_blen_max = XDMA_DESC_BLEN_MAX;
 
 void xdma_device_close(struct pci_dev *pdev, void *dev_hndl)
 {
@@ -37,63 +31,51 @@ void xdma_device_close(struct pci_dev *pdev, void *dev_hndl)
         remove_engines(xdev);
 }
 
-static void xpdev_free(struct xdma_pci_dev *xpdev)
+static void xdev_free(struct xdma_dev *xdev)
 {
-        struct xdma_dev *xdev = xpdev->xdev;
+        pr_info("destroy_interfaces, xdev 0x%p.\n", xdev);
+        xdev_destroy_interfaces(xdev);
+        xdev = NULL;
+        pr_info("xdev 0x%p xdma_device_close.\n", xdev);
+        xdma_device_close(xdev->pdev, xdev);
 
-        pr_info("xpdev 0x%p, destroy_interfaces, xdev 0x%p.\n", xpdev, xdev);
-        xpdev_destroy_interfaces(xpdev);
-        xpdev->xdev = NULL;
-        pr_info("xpdev 0x%p, xdev 0x%p xdma_device_close.\n", xpdev, xdev);
-        xdma_device_close(xpdev->pdev, xdev);
-        xpdev_cnt--;
-
-        kfree(xpdev);
+        kfree(xdev);
 }
 
 static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
         int rv = 0;
-        struct xdma_pci_dev *xpdev = NULL;
-        struct xdma_dev *xdev = NULL;
-        void *hndl;
+        struct xdma_dev *xdev = xdma_device_open(DRV_NAME, pdev);
 
-        xpdev = xpdev_alloc(pdev);
-        if(!xpdev)
-                return -ENOMEM;
-
-        hndl = xdma_device_open(DRV_NAME, pdev);
-        if(!hndl) {
+        if(!xdev) {
+                pr_err("Failed to open xdma device with 0x%p pci dev\n", pdev);
                 rv = -EINVAL;
                 goto err_out;
         }
 
-        xpdev->xdev = hndl;
-
-        rv = xdma_create_interfaces(xpdev);
+        rv = xdma_create_interfaces(xdev);
         if(rv)
                 goto err_out;
-
 
         return 0;
         
         err_out:
                 pr_err("pdev 0x%p, err %d.\n", pdev, rv);
-                xpdev_free(xpdev);
+                xdev_free(xdev);
                 return rv;
 
 }
 
 static void xdma_remove(struct pci_dev *pdev) {
-        struct xdma_pci_dev *xpdev;
+        struct xdma_dev *xdev;
         if(!pdev)
                 return;
 
-        xpdev = dev_get_drvdata(&pdev->dev);
-        if(!xpdev)
+        xdev = dev_get_drvdata(&pdev->dev);
+        if(!xdev)
                 return;
 
-        pr_info("pdev 0x%p, xdev 0x%p, 0x%p.\n", pdev, xpdev, xpdev->xdev);
-        xpdev_free(xpdev);
+        pr_info("pdev 0x%p, xdev 0x%p.\n", xdev->pdev, xdev);
+        xdev_free(xdev);
 
         dev_set_drvdata(&pdev->dev, NULL);
 }

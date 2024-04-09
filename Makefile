@@ -4,7 +4,7 @@ PWD = $(shell pwd)
 DEST = /lib/modules/$(CURRENT)/misc
 TARGET = xdma_driver
 obj-m := $(TARGET).o 
-$(TARGET)-objs := xdma_mod.o xdma_engine.o xdma_cdev.o 
+$(TARGET)-objs := xdma_mod.o xdma_lib.o xdma_cdev.o 
 
 default: 
 	$(MAKE) -C $(KDIR) M=$(PWD) modules
