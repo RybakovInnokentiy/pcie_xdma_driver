@@ -538,33 +538,50 @@ int char_sgdma_close(struct inode *inode, struct file *file)
 
 ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write)
 {
+		resource_size_t bar_start;
+	resource_size_t bar_len;
+	resource_size_t map_len;
 	int rv;
+	ssize_t res = 0;
 	struct xdma_cdev *xcdev = (struct xdma_cdev *) file->private_data;
-	struct pci_dev *pdev_sgdma = xcdev->xdev->pdev;
+	struct xdma_dev *xdev = xcdev->xdev;
+	struct pci_dev *pdev_sgdma = xdev->pdev;
+	struct xdma_engine *engine;
+	struct xdma_io_cb cb;
+	struct engine_regs* io_regs = kmalloc(sizeof(struct engine_regs), GFP_KERNEL);
+	dma_addr_t resource_bus_addr;
 	dma_addr_t desc_bus_addr = 0;
+	dma_addr_t bus_bar_1 = 0;
 	dma_addr_t buffer_bus_addr = 0;
 	struct xdma_desc *x_desc = dma_alloc_coherent(&pdev_sgdma->dev, sizeof(struct xdma_desc), &desc_bus_addr, GFP_KERNEL | GFP_USER);
+	void __iomem *user_buf = kmalloc(PAGE_SIZE, GFP_KERNEL | GFP_USER);
+	void __iomem *ctrl_bar = NULL;
 	void __iomem *user_buf_char = dma_alloc_coherent(&pdev_sgdma->dev, PAGE_SIZE, &buffer_bus_addr, GFP_KERNEL | GFP_USER);
-	void __iomem *ctrl_bar = pci_iomap(pdev_sgdma, 0, pci_resource_len(xdev->pdev, 0));;
 
 	memset(x_desc, 0, sizeof(struct xdma_desc));
 
 	x_desc->control = cpu_to_le32(0xAD4B0002);
 	x_desc->bytes = cpu_to_le32(4096);
 
-	/* Set up interrupts */
-	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x2010);
+	bar_start = pci_resource_start(xdev->pdev, 0);
+	bus_bar_1 = pci_resource_start(xdev->pdev, 1);
+	bar_len = pci_resource_len(xdev->pdev, 0);
+
+	ctrl_bar = pci_iomap(pdev_sgdma, 0, bar_len);
+
 	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x0090);
 	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x1090);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x0004);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x1004);
+	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x2010);
+
+	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
+	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 
 	x_desc->next_lo = 0x00000000;
 	x_desc->next_hi = 0x00000000;
 
 	if(write == 1) {
-	// 	//for write
-		printk("H2C write\n");
 		copy_from_user(user_buf_char, buf, PAGE_SIZE);
 		x_desc->dst_addr_lo = cpu_to_le32(0x00000000);
 		x_desc->dst_addr_hi = cpu_to_le32(0x00000000);
@@ -586,14 +603,15 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x1008); // start engine (W1S register)	
 	}
 
-
+	printk("H2C Channel status after start is %08x\n", ioread32(ctrl_bar + 0x0040));
+	printk("C2H Channel status after start is %08x\n", ioread32(ctrl_bar + 0x1040));
 
 	if(write == 1) {
-		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
+		// iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
 		copy_from_user(user_buf_char, buf, PAGE_SIZE);
 		rv = PAGE_SIZE;
 	} else {
-		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
+		// iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 		copy_to_user(buf, user_buf_char, PAGE_SIZE);
 		rv = count;
 		(*pos) += count;
@@ -602,12 +620,14 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 	ioread32(ctrl_bar + 0x0044);
 	ioread32(ctrl_bar + 0x1044);
 
+
 	// Reset all registers
 	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
 	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, x_desc, desc_bus_addr);
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, user_buf_char, buffer_bus_addr);
+	kfree(user_buf);
 	return rv;
 
 }

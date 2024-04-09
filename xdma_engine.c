@@ -93,26 +93,25 @@ static irqreturn_t xdma_isr(int irq, void *dev_id)
 	printk("xdma isr interrupt entry\n");
 	dbg_irq("(irq=%d, dev 0x%p) <<<< ISR.\n", irq, dev_id);
 	if (!dev_id) {
-		pr_err("Invalid dev_id on irq line %d\n", irq);
+		printk("Interrupt has got invalid dev_id!\n");
 		return -IRQ_NONE;
 	}
 	xdev = (struct xdma_dev *)dev_id;
 	if (!xdev) {
-		WARN_ON(!xdev);
-		dbg_irq("%s(irq=%d) xdev=%p ??\n", __func__, irq, xdev);
+		printk("Interrupt has got invalid pci_dev!\n");
 		return IRQ_NONE;
 	}
 
-	irq_regs = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+	// irq_regs = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
 
-	ch_irq = read_register(&irq_regs->channel_int_request);
-	dbg_irq("ch_irq = 0x%08x\n", ch_irq);
+	// ch_irq = read_register(&irq_regs->channel_int_request);
+	// dbg_irq("ch_irq = 0x%08x\n", ch_irq);
 
-	if (ch_irq)
-		channel_interrupts_disable(xdev, ch_irq);
+	// if (ch_irq)
+	// 	channel_interrupts_disable(xdev, ch_irq);
 
-	user_irq = read_register(&irq_regs->user_int_request);
-	dbg_irq("user_irq = 0x%08x\n", user_irq);
+	// user_irq = read_register(&irq_regs->user_int_request);
+	// dbg_irq("user_irq = 0x%08x\n", user_irq);
 
 	return IRQ_HANDLED;
 }
