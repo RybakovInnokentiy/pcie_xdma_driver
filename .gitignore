@@ -5,3 +5,6 @@
 *.symvers
 *.order
 *.mod.c
+Kbuild
+.idea
+cmake-build-*
