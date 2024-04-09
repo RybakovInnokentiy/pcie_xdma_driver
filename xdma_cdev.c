@@ -538,36 +538,23 @@ int char_sgdma_close(struct inode *inode, struct file *file)
 
 ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write)
 {
-		resource_size_t bar_start;
-	resource_size_t bar_len;
-	resource_size_t map_len;
 	int rv;
-	ssize_t res = 0;
 	struct xdma_cdev *xcdev = (struct xdma_cdev *) file->private_data;
 	struct xdma_dev *xdev = xcdev->xdev;
 	struct pci_dev *pdev_sgdma = xdev->pdev;
-	struct xdma_engine *engine;
-	struct xdma_io_cb cb;
-	struct engine_regs* io_regs = kmalloc(sizeof(struct engine_regs), GFP_KERNEL);
-	dma_addr_t resource_bus_addr;
 	dma_addr_t desc_bus_addr = 0;
-	dma_addr_t bus_bar_1 = 0;
 	dma_addr_t buffer_bus_addr = 0;
 	struct xdma_desc *x_desc = dma_alloc_coherent(&pdev_sgdma->dev, sizeof(struct xdma_desc), &desc_bus_addr, GFP_KERNEL | GFP_USER);
-	void __iomem *user_buf = kmalloc(PAGE_SIZE, GFP_KERNEL | GFP_USER);
-	void __iomem *ctrl_bar = NULL;
 	void __iomem *user_buf_char = dma_alloc_coherent(&pdev_sgdma->dev, PAGE_SIZE, &buffer_bus_addr, GFP_KERNEL | GFP_USER);
+	void __iomem *ctrl_bar = pci_iomap(pdev_sgdma, 0, pci_resource_len(pdev_sgdma, 0));;
 
 	memset(x_desc, 0, sizeof(struct xdma_desc));
 
 	x_desc->control = cpu_to_le32(0xAD4B0002);
 	x_desc->bytes = cpu_to_le32(4096);
+	x_desc->next_lo = 0x00000000;
+	x_desc->next_hi = 0x00000000;
 
-	bar_start = pci_resource_start(xdev->pdev, 0);
-	bus_bar_1 = pci_resource_start(xdev->pdev, 1);
-	bar_len = pci_resource_len(xdev->pdev, 0);
-
-	ctrl_bar = pci_iomap(pdev_sgdma, 0, bar_len);
 
 	/* Setting up interrupts */
 	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + 0x0090);
@@ -578,9 +565,6 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x0004);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x1004);
 
-
-	x_desc->next_lo = 0x00000000;
-	x_desc->next_hi = 0x00000000;
 
 	if(write == 1) {
 		copy_from_user(user_buf_char, buf, PAGE_SIZE);
@@ -617,7 +601,6 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, x_desc, desc_bus_addr);
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, user_buf_char, buffer_bus_addr);
-	kfree(user_buf);
 	return rv;
 
 }
