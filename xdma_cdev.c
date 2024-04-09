@@ -569,14 +569,15 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 
 	ctrl_bar = pci_iomap(pdev_sgdma, 0, bar_len);
 
-	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x0090);
-	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x1090);
+	/* Setting up interrupts */
+	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + 0x0090);
+	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + 0x1090);
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2010);
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2004);
+
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x0004);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x1004);
-	iowrite32(cpu_to_le32(0x00000003), ctrl_bar + 0x2010);
 
-	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
-	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 
 	x_desc->next_lo = 0x00000000;
 	x_desc->next_hi = 0x00000000;
@@ -591,8 +592,8 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + 0x4084);
 		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + 0x4088);
 		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x0008); // start engine (W1S register)
+		while(ioread32(ctrl_bar + 0x0048) == 0x00000000); // wait for descriptor list compeleted
 	} else {
-		printk("C2H read\n");
 		x_desc->src_addr_lo = cpu_to_le32(0x00000000);
 		x_desc->src_addr_hi = cpu_to_le32(0x00000000);
 		x_desc->dst_addr_lo = cpu_to_le32(PCI_DMA_L(buffer_bus_addr));
@@ -601,29 +602,18 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + 0x5084);
 		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + 0x5088);		
 		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x1008); // start engine (W1S register)	
+		while(ioread32(ctrl_bar + 0x1048) == 0x00000000); // wait for descriptor list compeleted
 	}
 
-	printk("H2C Channel status after start is %08x\n", ioread32(ctrl_bar + 0x0040));
-	printk("C2H Channel status after start is %08x\n", ioread32(ctrl_bar + 0x1040));
 
 	if(write == 1) {
-		// iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
 		copy_from_user(user_buf_char, buf, PAGE_SIZE);
 		rv = PAGE_SIZE;
 	} else {
-		// iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 		copy_to_user(buf, user_buf_char, PAGE_SIZE);
 		rv = count;
 		(*pos) += count;
 	}
-
-	ioread32(ctrl_bar + 0x0044);
-	ioread32(ctrl_bar + 0x1044);
-
-
-	// Reset all registers
-	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
-	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, x_desc, desc_bus_addr);
 	dma_free_coherent(&pdev_sgdma->dev, PAGE_SIZE, user_buf_char, buffer_bus_addr);

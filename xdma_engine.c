@@ -75,113 +75,42 @@ void transfer_destroy(struct xdma_dev *xdev, struct xdma_transfer *xfer)
 	}
 }
 
-static irqreturn_t user_irq_service(int irq, struct xdma_user_irq *user_irq)
-{
-
-	printk("user_irq_service interrupt entry\n");
-
-	return IRQ_HANDLED;
-}
 
 static irqreturn_t xdma_isr(int irq, void *dev_id)
 {
 	u32 ch_irq;
-	u32 user_irq;
-	u32 mask;
 	struct xdma_dev *xdev;
-	struct interrupt_regs *irq_regs;
-	printk("xdma isr interrupt entry\n");
 	dbg_irq("(irq=%d, dev 0x%p) <<<< ISR.\n", irq, dev_id);
 	if (!dev_id) {
-		printk("Interrupt has got invalid dev_id!\n");
+		printk("INTx invalid dev id!\n");
 		return -IRQ_NONE;
 	}
 	xdev = (struct xdma_dev *)dev_id;
 	if (!xdev) {
-		printk("Interrupt has got invalid pci_dev!\n");
+		printk("INTx invalid PCI device!\n");
 		return IRQ_NONE;
 	}
 
-	// irq_regs = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+	void __iomem *ctrl_bar = xdev->bar[0];
 
-	// ch_irq = read_register(&irq_regs->channel_int_request);
-	// dbg_irq("ch_irq = 0x%08x\n", ch_irq);
+	ch_irq = ioread32(ctrl_bar + 0x2044);
+	dbg_irq("IRQ channel = 0x%08x\n", ch_irq);
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2018);
 
-	// if (ch_irq)
-	// 	channel_interrupts_disable(xdev, ch_irq);
+	printk("Status H2C interrupts (0x0044 reg) 0x%08x\n", ioread32(ctrl_bar + 0x0044));
+	printk("Status C2H interrupts (0x0044 reg) 0x%08x\n", ioread32(ctrl_bar + 0x1044));
 
-	// user_irq = read_register(&irq_regs->user_int_request);
-	// dbg_irq("user_irq = 0x%08x\n", user_irq);
+	printk("Completed H2C descriptor  1 (0x2048) 0x%08x\n", ioread32(ctrl_bar + 0x0048));
+	printk("Completed H2C descriptor 1 (0x2048) 0x%08x\n", ioread32(ctrl_bar + 0x1048));
 
+	/* Stop engines */
+	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
+	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
+
+	/* Enable interrupts before next transfer */
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2014);
 	return IRQ_HANDLED;
 }
-
-static irqreturn_t xdma_user_irq(int irq, void *dev_id)
-{
-	struct xdma_user_irq *user_irq;
-
-	printk("xdma_user_irq  interrupt entry\n");
-
-	dbg_irq("(irq=%d) <<<< INTERRUPT SERVICE ROUTINE\n", irq);
-
-	if (!dev_id) {
-		pr_err("Invalid dev_id on irq line %d\n", irq);
-		return IRQ_NONE;
-	}
-	user_irq = (struct xdma_user_irq *)dev_id;
-
-	return user_irq_service(irq, user_irq);
-}
-
-/*
- * xdma_channel_irq() - Interrupt handler for channel interrupts in MSI-X mode
- *
- * @dev_id pointer to xdma_dev
- */
-static irqreturn_t xdma_channel_irq(int irq, void *dev_id)
-{
-	struct xdma_dev *xdev;
-	struct xdma_engine *engine;
-	struct interrupt_regs *irq_regs;
-
-	printk("xdma_channel_irq interrupt entry\n");
-
-	dbg_irq("(irq=%d) <<<< INTERRUPT service ROUTINE\n", irq);
-	if (!dev_id) {
-		pr_err("Invalid dev_id on irq line %d\n", irq);
-		return IRQ_NONE;
-	}
-
-	engine = (struct xdma_engine *)dev_id;
-	xdev = engine->xdev;
-
-	if (!xdev) {
-		WARN_ON(!xdev);
-		dbg_irq("%s(irq=%d) xdev=%p ??\n", __func__, irq, xdev);
-		return IRQ_NONE;
-	}
-
-	irq_regs = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] +
-					     XDMA_OFS_INT_CTRL);
-
-	/* Disable the interrupt for this engine */
-	write_register(
-		engine->interrupt_enable_mask_value,
-		&engine->regs->interrupt_enable_mask_w1c,
-		(unsigned long)(&engine->regs->interrupt_enable_mask_w1c) -
-			(unsigned long)(&engine->regs));
-	/* Dummy read to flush the above write */
-	read_register(&irq_regs->channel_int_pending);
-	/* Schedule the bottom half */
-
-	/*
-	 * need to protect access here if multiple MSI-X are used for
-	 * user interrupts
-	 */
-	xdev->irq_count++;
-	return IRQ_HANDLED;
-}
-
 
 static struct xdma_request_cb *xdma_request_alloc(unsigned int sdesc_nr)
 {
