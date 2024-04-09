@@ -238,9 +238,10 @@ struct xdma_engine {
 
 struct xdma_dev {
 	const char *mod_name;
+	unsigned long magic;
 	struct pci_dev *pdev;
 	int idx;
-	unsigned long magic;
+
 	/* PCIe BAR managment */
 	void __iomem *bar[XDMA_BAR_NUM];
 	int user_bar_idx;
@@ -266,17 +267,20 @@ struct xdma_dev {
 	struct xdma_engine engine_c2h[XDMA_CHANNEL_NUM_MAX];
 	unsigned int flags;
 
+	/* For char devices */
+	struct xdma_cdev ctrl_cdev;
+	struct xdma_cdev sgdma_c2h_cdev[XDMA_CHANNEL_NUM_MAX];
+	struct xdma_cdev sgdma_h2c_cdev[XDMA_CHANNEL_NUM_MAX]; 
+
 };
 
 struct xdma_cdev {
-	unsigned long magic;
-	struct xdma_pci_dev *xpdev;
 	struct xdma_dev *xdev;
 	struct cdev cdev;
 	dev_t cdevno;
+	int major;
 	int bar;
 	unsigned long base;
-	struct xdma_engine *engine;
 	struct device *sys_device;
 };
 

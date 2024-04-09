@@ -25,7 +25,7 @@
 #define XDMA_DESC_BLEN_BITS	28
 #define XDMA_DESC_BLEN_MAX	((1 << (XDMA_DESC_BLEN_BITS)) - 1)
 
-void *xdma_device_open(const char*, struct pci_dev*, int*, int*, int*);
+void *xdma_device_open(const char* modname, struct pci_dev* pdev);
 
 static struct xdma_transfer *engine_transfer_completion(struct xdma_engine *engine, struct xdma_transfer *transfer);
 static struct xdma_transfer *engine_service_final_transfer(struct xdma_engine *engine, struct xdma_transfer *transfer, u32 *pdesc_completed);

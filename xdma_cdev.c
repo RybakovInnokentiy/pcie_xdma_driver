@@ -723,21 +723,19 @@ static int destroy_xcdev(struct xdma_cdev *cdev)
 	return 0;
 }
 
-static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int bar, struct xdma_engine *engine, enum cdev_type type)
+static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar, enum cdev_type type)
 {
 	int rv;
 	int minor;
-	struct xdma_dev *xdev = xpdev->xdev;
+	struct xdma_dev *xdev = xdev;
 	dev_t dev;
 
 	rv = alloc_chrdev_region(&dev, XDMA_MINOR_BASE, XDMA_MINOR_COUNT, XDMA_NODE_NAME);
-	xpdev->major = MAJOR(dev);
 
+	xcdev->major = MAJOR(dev);
 	xcdev->magic = MAGIC_CHAR;
 	xcdev->cdev.owner = THIS_MODULE;
-	xcdev->xpdev = xpdev;
 	xcdev->xdev = xdev;
-	xcdev->engine = engine;
 	xcdev->bar = bar;
 
 	switch(type) {
@@ -758,14 +756,14 @@ static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int
 		pr_info("type 0x%x NOT supported.\n", type);
 		return -EINVAL;
 	}
-	xcdev->cdevno = MKDEV(xpdev->major, minor);
+	xcdev->cdevno = MKDEV(xcdev->major, minor);
 	rv = cdev_add(&xcdev->cdev, xcdev->cdevno, 1);
 	if(rv < 0) {
 		pr_err("cdev_add failed %d, type 0x%x. \n", rv, type);
 		goto unregister_region;
 	}
 
-	dbg_init("xcdev 0x%p, %u:%u, type 0x%x.\n", xcdev, xpdev->major, minor, type);
+	dbg_init("xcdev 0x%p, %u:%u, type 0x%x.\n", xcdev, xcdev->major, minor, type);
 
 	if(g_xdma_class) {
 		rv = create_sys_device(xcdev, type);
@@ -783,9 +781,9 @@ static int create_xcdev(struct xdma_pci_dev *xpdev, struct xdma_cdev *xcdev, int
 }
 
 
-static inline void xpdev_flag_set(struct xdma_pci_dev *xpdev, enum xpdev_flags_bits fbit)
+static inline void xpdev_flag_set(struct xdma_dev *xdev, enum xpdev_flags_bits fbit)
 {
-	xpdev->flags |= 1 << fbit;
+	xdev->flags |= 1 << fbit;
 }
 
 static inline int xpdev_flag_test(struct xdma_pci_dev *xpdev, enum xpdev_flags_bits fbit)
@@ -793,20 +791,19 @@ static inline int xpdev_flag_test(struct xdma_pci_dev *xpdev, enum xpdev_flags_b
 	return xpdev->flags & (1 << fbit);
 }
 
-int xpdev_create_interfaces(struct xdma_pci_dev *xpdev)
+int xdma_create_interfaces(struct xdma_dev *xdev)
 {
-	struct xdma_dev *xdev = xpdev->xdev;
 	struct xdma_engine *engine;
 	int i;
 	int rv = 0;
 
 	/* initialize control character device */
-	rv = create_xcdev(xpdev, &xpdev->ctrl_cdev, xdev->config_bar_idx, NULL, CHAR_CTRL);
+	rv = create_xcdev(xdev, &xpdev->ctrl_cdev, xdev->config_bar_idx, NULL, CHAR_CTRL);
 	if(rv < 0) {
 		pr_err("create xdma chardev failed \n");
 		goto fail;
 	}
-	xpdev_flag_set(xpdev, XDF_CDEV_CTRL);
+	xpdev_flag_set(xdev, XDF_CDEV_CTRL);
 
 	for(i = 0; i < xpdev->h2c_channel_max; i++) {
 		engine = &xdev->engine_h2c[i];

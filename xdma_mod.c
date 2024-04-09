@@ -61,7 +61,7 @@ static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
         if(!xpdev)
                 return -ENOMEM;
 
-        hndl = xdma_device_open(DRV_NAME, pdev, &xpdev->user_max, &xpdev->h2c_channel_max, &xpdev->c2h_channel_max);
+        hndl = xdma_device_open(DRV_NAME, pdev);
         if(!hndl) {
                 rv = -EINVAL;
                 goto err_out;
@@ -69,12 +69,10 @@ static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
 
         xpdev->xdev = hndl;
 
-        rv = xpdev_create_interfaces(xpdev);
+        rv = xdma_create_interfaces(xpdev);
         if(rv)
                 goto err_out;
 
-
-        dev_set_drvdata(&pdev->dev, xpdev);
 
         return 0;
         

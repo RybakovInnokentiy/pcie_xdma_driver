@@ -348,16 +348,6 @@ static struct xdma_dev *alloc_dev_instance(struct pci_dev *pdev)
 
 	xdev->pdev = pdev;
 
-	engine = xdev->engine_h2c;
-	for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++, engine++) {
-		INIT_LIST_HEAD(&engine->transfer_list);
-	}
-
-	engine = xdev->engine_c2h;
-	for(i = 0; i < XDMA_CHANNEL_NUM_MAX; i++, engine++) {
-		INIT_LIST_HEAD(&engine->transfer_list);
-	}
-
 	return xdev;
 }
 
@@ -1105,7 +1095,7 @@ err_out:
 	return rv;
 }
 
-void *xdma_device_open(const char *mname, struct pci_dev *pdev, int *user_max, int *h2c_channel_max, int *c2h_channel_max)
+void *xdma_device_open(const char *mname, struct pci_dev *pdev)
 {
 	struct xdma_dev *xdev = NULL;
 	int rv = 0;
@@ -1155,10 +1145,6 @@ void *xdma_device_open(const char *mname, struct pci_dev *pdev, int *user_max, i
 
 	channel_interrupts_enable(xdev, ~0);
 	read_interrupts(xdev);
-
-	*user_max = xdev->user_max;
-	*h2c_channel_max = xdev->h2c_channel_max;
-	*c2h_channel_max = xdev->c2h_channel_max;
 
 	xdma_device_flag_clear(xdev, XDEV_FLAG_OFFLINE);
 
