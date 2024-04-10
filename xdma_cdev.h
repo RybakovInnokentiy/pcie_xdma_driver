@@ -3,24 +3,27 @@
 
 #include "xdma_mod.h"
 
-#define XDMA_NODE_NAME	"xdma"
+#define XDMA_NODE_NAME "xdma"
 #define XDMA_MINOR_BASE (0)
 #define XDMA_MINOR_COUNT (255)
-
 
 /* For SGDMA file operations */
 int char_sgdma_open(struct inode *inode, struct file *file);
 int char_sgdma_close(struct inode *inode, struct file *file);
-ssize_t char_sgdma_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
-ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count, loff_t *pos);
-ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t count, loff_t *pos, bool write);
+ssize_t char_sgdma_write(struct file *file, const char __user *buf,
+			 size_t count, loff_t *pos);
+ssize_t char_sgdma_read(struct file *file, char __user *buf, size_t count,
+			loff_t *pos);
+ssize_t char_sgdma_read_write(struct file *file, const char __user *buf,
+			      size_t count, loff_t *pos, bool write);
 
 /* For CTRL file operations */
 int char_open(struct inode *inode, struct file *file);
 int char_close(struct inode *inode, struct file *file);
-ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count, loff_t *pos);
-ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count, loff_t *pos);
-
+ssize_t char_ctrl_read(struct file *fp, char __user *buf, size_t count,
+		       loff_t *pos);
+ssize_t char_ctrl_write(struct file *file, const char __user *buf, size_t count,
+			loff_t *pos);
 
 static const struct file_operations ctrl_fops = {
 	.owner = THIS_MODULE,
@@ -59,7 +62,8 @@ enum cdev_type {
 	CHAR_BYPASS,
 };
 
-static const char * const devnode_names[] = {
+// clang-format off
+static const char *const devnode_names[] = {
 	XDMA_NODE_NAME "%d_user",
 	XDMA_NODE_NAME "%d_control",
 	XDMA_NODE_NAME "%d_xvc",
@@ -70,14 +74,12 @@ static const char * const devnode_names[] = {
 	XDMA_NODE_NAME "%d_bypass_c2h_%d",
 	XDMA_NODE_NAME "%d_bypass",
 };
+// clang-format on
 
-
-static struct class *g_xdma_class;
-
-static int check_transfer_align(struct xdma_engine *engine, const char __user *buf, size_t count, loff_t pos, int sync);
-int xcdev_check(const char *fname, struct xdma_cdev *xcdev, bool check_engine);
-static inline void xdev_flag_set(struct xdma_dev *xdev, enum xdev_flags_bits fbit);
-static inline int xdev_flag_test(struct xdma_dev *xdev, enum xdev_flags_bits fbit);
+static inline void xdev_flag_set(struct xdma_dev *xdev,
+				 enum xdev_flags_bits fbit);
+static inline int xdev_flag_test(struct xdma_dev *xdev,
+				 enum xdev_flags_bits fbit);
 void xdma_cdev_cleanup(void);
 int xdma_cdev_init(void);
 int xdma_create_interfaces(struct xdma_dev *xdev);
@@ -85,7 +87,8 @@ void cdev_ctrl_init(struct xdma_cdev *xcdev);
 void cdev_sgdma_init(struct xdma_cdev *xcdev);
 static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type);
 static int destroy_xcdev(struct xdma_cdev *cdev);
-static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar, enum cdev_type type);
+static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar,
+			enum cdev_type type);
 void xdev_destroy_interfaces(struct xdma_dev *xdev);
 
 #endif

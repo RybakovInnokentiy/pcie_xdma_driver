@@ -25,7 +25,7 @@ message(STATUS "Kernel headers: ${KERNEL_HEADERS_DIR}")
 include_directories(${KERNEL_HEADERS_DIR}/include)
 
 set(DRIVER_NAME xdma_driver)
-set(SOURCE_NAMES xdma_engine xdma_cdev xdma_mod)
+set(SOURCE_NAMES xdma_lib xdma_cdev xdma_mod)
 
 foreach (NAME ${SOURCE_NAMES})
     set(SOURCE_FILES ${SOURCE_FILES} ${NAME}.c)
