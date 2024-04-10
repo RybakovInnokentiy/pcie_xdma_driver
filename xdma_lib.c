@@ -2,6 +2,58 @@
 #include "xdma_cdev.h"
 
 
+inline void write_register(u32 value, void *iomem, unsigned long off)
+{
+	iowrite32(value, iomem);
+}
+
+inline u32 read_register(void *iomem)
+{
+	return ioread32(iomem);
+}
+
+
+/* IRQ handlers */
+
+static irqreturn_t xdma_isr(int irq, void *dev_id)
+{
+	u32 ch_irq;
+	struct xdma_dev *xdev;
+	dbg_irq("(irq=%d, dev 0x%p) <<<< ISR.\n", irq, dev_id);
+	if (!dev_id) {
+		printk("INTx invalid dev id!\n");
+		return -IRQ_NONE;
+	}
+	xdev = (struct xdma_dev *)dev_id;
+	if (!xdev) {
+		printk("INTx invalid PCI device!\n");
+		return IRQ_NONE;
+	}
+
+	void __iomem *ctrl_bar = xdev->bar[0];
+
+	ch_irq = ioread32(ctrl_bar + 0x2044);
+	dbg_irq("IRQ channel = 0x%08x\n", ch_irq);
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2018);
+
+	printk("Status H2C interrupts (0x0044 reg) 0x%08x\n", ioread32(ctrl_bar + 0x0044));
+	printk("Status C2H interrupts (0x0044 reg) 0x%08x\n", ioread32(ctrl_bar + 0x1044));
+
+	printk("Completed H2C descriptor  1 (0x2048) 0x%08x\n", ioread32(ctrl_bar + 0x0048));
+	printk("Completed H2C descriptor 1 (0x2048) 0x%08x\n", ioread32(ctrl_bar + 0x1048));
+
+	/* Stop engines */
+	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
+	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
+
+	/* Enable interrupts before next transfer */
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2014);
+	return IRQ_HANDLED;
+}
+
+
+
+
 inline void xdma_device_flag_clear(struct xdma_dev *xdev, unsigned int f)
 {
 	unsigned long flags;
@@ -251,6 +303,14 @@ void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask)
 	write_register(mask, &reg->channel_int_enable_w1c, XDMA_OFS_INT_CTRL);
 }
 
+void user_interrupts_disable(struct xdma_dev *xdev, u32 mask)
+{
+	struct interrupt_regs *reg = (struct interrupt_regs *)(xdev->bar[xdev->config_bar_idx] + XDMA_OFS_INT_CTRL);
+
+	write_register(mask, &reg->user_int_enable_w1c, XDMA_OFS_INT_CTRL);
+}
+
+
 
 void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
 {
@@ -260,21 +320,6 @@ void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev)
 	}
 }
 
-int irq_setup(struct xdma_dev *xdev, struct pci_dev *pdev)
-{
-	u16 pcmd, pcmd_new;
-
-	pci_read_config_word(pdev, PCI_COMMAND, &pcmd);
-
-	pcmd_new = pcmd & ~PCI_COMMAND_INTX_DISABLE;
-
-	if(pcmd_new != pcmd) {
-		pr_info("%s: clear INTX_DISABLE, 0x%x -> 0x%x.\n", dev_name(&pdev->dev), pcmd, pcmd_new);
-		pci_write_config_word(pdev, PCI_COMMAND, pcmd_new);
-	}
-
-	return irq_msi_setup(xdev, pdev);
-}
 
 void unmap_bars(struct xdma_dev *xdev, struct pci_dev *pdev)
 {

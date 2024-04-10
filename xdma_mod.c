@@ -24,11 +24,11 @@ void xdma_device_close(struct pci_dev *pdev, void *dev_hndl)
 
         channel_interrupts_disable(xdev, ~0);
         user_interrupts_disable(xdev, ~0);
-        read_interrupts(xdev);
+        // read_interrupts(xdev);
 
         disable_msi_msix(xdev, pdev);
 
-        remove_engines(xdev);
+        // remove_engines(xdev);
 }
 
 static void xdev_free(struct xdma_dev *xdev)
@@ -42,7 +42,8 @@ static void xdev_free(struct xdma_dev *xdev)
         kfree(xdev);
 }
 
-static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
+static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id) 
+{
         int rv = 0;
         struct xdma_dev *xdev = xdma_device_open(DRV_NAME, pdev);
 

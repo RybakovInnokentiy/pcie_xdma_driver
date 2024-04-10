@@ -173,7 +173,6 @@ int char_sgdma_open(struct inode *inode, struct file *file)
 {
 	struct xdma_cdev *xcdev;
 	char_open(inode, file);
-
 	xcdev = (struct xdma_cdev *) file->private_data;
 
 	return 0;
@@ -181,7 +180,6 @@ int char_sgdma_open(struct inode *inode, struct file *file)
 
 int char_sgdma_close(struct inode *inode, struct file *file)
 {
-	
 	return 0;
 }
 
@@ -196,7 +194,6 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 	struct xdma_desc *x_desc = dma_alloc_coherent(&pdev_sgdma->dev, sizeof(struct xdma_desc), &desc_bus_addr, GFP_KERNEL | GFP_USER);
 	void __iomem *user_buf_char = dma_alloc_coherent(&pdev_sgdma->dev, PAGE_SIZE, &buffer_bus_addr, GFP_KERNEL | GFP_USER);
 	void __iomem *ctrl_bar = pci_iomap(pdev_sgdma, 0, pci_resource_len(pdev_sgdma, 0));;
-
 	memset(x_desc, 0, sizeof(struct xdma_desc));
 
 	x_desc->control = cpu_to_le32(0xAD4B0002);
@@ -204,16 +201,13 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 	x_desc->next_lo = 0x00000000;
 	x_desc->next_hi = 0x00000000;
 
-
 	/* Setting up interrupts */
 	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + 0x0090);
 	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + 0x1090);
 	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2010);
 	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2004);
-
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x0004);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x1004);
-
 
 	if(write == 1) {
 		copy_from_user(user_buf_char, buf, PAGE_SIZE);

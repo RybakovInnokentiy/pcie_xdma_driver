@@ -27,12 +27,16 @@
 
 inline void xdma_device_flag_clear(struct xdma_dev *xdev, unsigned int f);
 
+inline void write_register(u32 value, void *iomem, unsigned long off);
+inline u32 read_register(void *iomem);
+
 void unmap_bars(struct xdma_dev *xdev, struct pci_dev *pdev);
 
 int irq_setup(struct xdma_dev *xdev, struct pci_dev *pdev);
 void disable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev);
 void channel_interrupts_enable(struct xdma_dev *xdev, u32 mask);
-void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask)
+void channel_interrupts_disable(struct xdma_dev *xdev, u32 mask);
+void user_interrupts_disable(struct xdma_dev *xdev, u32 mask);
 int irq_msi_setup(struct xdma_dev *xdev, struct pci_dev *pdev);
 int irq_setup(struct xdma_dev *xdev, struct pci_dev *pdev);
 int enable_msi_msix(struct xdma_dev *xdev, struct pci_dev *pdev);
