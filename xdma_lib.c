@@ -1,5 +1,5 @@
 #include "xdma_lib.h"
-#include "xdma_cdev.h"
+#include <asm-generic/iomap.h>
 
 inline void write_register(u32 value, void *iomem, unsigned long off)
 {

@@ -1,3 +1,6 @@
+
+// TODO: place includes here(as much as possible), not in header files for compilation speed increase
+
 #include "xdma_cdev.h"
 #include "xdma_lib.h"
 #include "xdma_mod.h"
