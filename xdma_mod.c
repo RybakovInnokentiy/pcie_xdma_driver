@@ -1,9 +1,12 @@
+
+// TODO: place includes here(as much as possible), not in header files for compilation speed increase
+
 #include "xdma_cdev.h"
 #include "xdma_lib.h"
 #include "xdma_mod.h"
 
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("Raitec");
+MODULE_AUTHOR("Innokentii");
 
 void xdma_device_close(struct pci_dev *pdev, void *dev_hndl)
 {
