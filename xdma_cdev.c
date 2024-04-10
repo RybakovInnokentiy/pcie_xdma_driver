@@ -193,7 +193,7 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 	dma_addr_t buffer_bus_addr = 0;
 	struct xdma_desc *x_desc = dma_alloc_coherent(&pdev_sgdma->dev, sizeof(struct xdma_desc), &desc_bus_addr, GFP_KERNEL | GFP_USER);
 	void __iomem *user_buf_char = dma_alloc_coherent(&pdev_sgdma->dev, PAGE_SIZE, &buffer_bus_addr, GFP_KERNEL | GFP_USER);
-	void __iomem *ctrl_bar = pci_iomap(pdev_sgdma, 0, pci_resource_len(pdev_sgdma, 0));;
+	void __iomem *ctrl_bar = pci_iomap(pdev_sgdma, 0, pci_resource_len(pdev_sgdma, 0));
 	memset(x_desc, 0, sizeof(struct xdma_desc));
 
 	x_desc->control = cpu_to_le32(0xAD4B0002);
@@ -202,12 +202,12 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 	x_desc->next_hi = 0x00000000;
 
 	/* Setting up interrupts */
-	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + 0x0090);
-	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + 0x1090);
-	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2010);
-	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2004);
-	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x0004);
-	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + 0x1004);
+	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + H2C_CHANNEL_REG + 0x0090);
+	iowrite32(cpu_to_le32(0x00000006), ctrl_bar + C2H_CHANNEL_REG + 0x0090);
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + IRQ_BLOCK_REG + 0x0010);
+	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + IRQ_BLOCK_REG + 0x0004);
+	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + H2C_CHANNEL_REG + 0x0004);
+	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + C2H_CHANNEL_REG + 0x0004);
 
 	if(write == 1) {
 		copy_from_user(user_buf_char, buf, PAGE_SIZE);
@@ -215,21 +215,21 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf, size_t 
 		x_desc->dst_addr_hi = cpu_to_le32(0x00000000);
 		x_desc->src_addr_lo = cpu_to_le32(PCI_DMA_L(buffer_bus_addr));
 		x_desc->src_addr_hi = cpu_to_le32(PCI_DMA_H(buffer_bus_addr));
-		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)), ctrl_bar + 0x4080);
-		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + 0x4084);
-		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + 0x4088);
-		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x0008); // start engine (W1S register)
-		while(ioread32(ctrl_bar + 0x0048) == 0x00000000); // wait for descriptor list compeleted
+		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)), ctrl_bar + H2C_SGDMA_REG + 0x0080);
+		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + H2C_SGDMA_REG + 0x0084);
+		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + H2C_SGDMA_REG + 0x0088);
+		iowrite32(cpu_to_le32(0x00000001), ctrl_bar + H2C_CHANNEL_REG + 0x0008); // start engine (W1S register)
+		while(ioread32(ctrl_bar + H2C_CHANNEL_REG + 0x0048) == 0x00000000); // wait for descriptor list compeleted
 	} else {
 		x_desc->src_addr_lo = cpu_to_le32(0x00000000);
 		x_desc->src_addr_hi = cpu_to_le32(0x00000000);
 		x_desc->dst_addr_lo = cpu_to_le32(PCI_DMA_L(buffer_bus_addr));
 		x_desc->dst_addr_hi = cpu_to_le32(PCI_DMA_H(buffer_bus_addr));
-		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)), ctrl_bar + 0x5080);
-		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + 0x5084);
-		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + 0x5088);		
-		iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x1008); // start engine (W1S register)	
-		while(ioread32(ctrl_bar + 0x1048) == 0x00000000); // wait for descriptor list compeleted
+		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)), ctrl_bar + C2H_SGDMA_REG + 0x0080);
+		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + C2H_SGDMA_REG + 0x0084);
+		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + C2H_SGDMA_REG + 0x0088);		
+		iowrite32(cpu_to_le32(0x00000001), ctrl_bar + C2H_CHANNEL_REG + 0x0008); // start engine (W1S register)	
+		while(ioread32(ctrl_bar + C2H_CHANNEL_REG + 0x0048) == 0x00000000); // wait for descriptor list compeleted
 	}
 
 

@@ -36,17 +36,15 @@ static irqreturn_t xdma_isr(int irq, void *dev_id)
 	dbg_irq("IRQ channel = 0x%08x\n", ch_irq);
 	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2018);
 
-	printk("Status H2C interrupts (0x0044 reg) 0x%08x\n", ioread32(ctrl_bar + 0x0044));
-	printk("Status C2H interrupts (0x0044 reg) 0x%08x\n", ioread32(ctrl_bar + 0x1044));
+/* Clear Status IRQ registers */
+	ioread32(ctrl_bar + 0x0044);
+	ioread32(ctrl_bar + 0x1044);
 
-	printk("Completed H2C descriptor  1 (0x2048) 0x%08x\n", ioread32(ctrl_bar + 0x0048));
-	printk("Completed H2C descriptor 1 (0x2048) 0x%08x\n", ioread32(ctrl_bar + 0x1048));
-
-	/* Stop engines */
+/* Stop engines */
 	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x000C); // stop engine (W1C register)
 	iowrite32(cpu_to_le32(0x01), ctrl_bar + 0x100C); // stop engine (W1C register)
 
-	/* Enable interrupts before next transfer */
+/* Enable interrupts before next transfer */
 	iowrite32(cpu_to_le32(0xFFFFFFFF), ctrl_bar + 0x2014);
 	return IRQ_HANDLED;
 }

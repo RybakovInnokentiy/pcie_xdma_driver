@@ -100,20 +100,6 @@
 /* ******************************* 
 	*******************************/
 
-enum transfer_state {
-	TRANSFER_STATE_NEW = 0,
-	TRANSFER_STATE_SUBMITTED,
-	TRANSFER_STATE_COMPLETED,
-	TRANSFER_STATE_FAILED,
-	TRANSFER_STATE_ABORTED
-};
-
-enum shutdown_state {
-	ENGINE_SHUTDOWN_NONE = 0,	/* No shutdown in progress */
-	ENGINE_SHUTDOWN_REQUEST = 1,	/* engine requested to shutdown */
-	ENGINE_SHUTDOWN_IDLE = 2	/* engine has shutdown and is idle */
-};
-
 struct interrupt_regs {
 	u32 identifier;
 	u32 user_int_enable;
@@ -216,7 +202,6 @@ struct xdma_engine {
 	u32 irq_bitmask;
 
 	u8 running;
-	enum shutdown_state shutdown;
 	u8 non_incr_addr;
 
 	spinlock_t lock;	
@@ -285,9 +270,7 @@ struct xdma_transfer {
 	int desc_index;			/* index for 1st desc. in transfer */
 	int desc_cmpl;			/* completed descriptors */
 	int desc_cmpl_th;		/* completed descriptor threshold */
-	enum dma_data_direction dir;
 	struct sg_table *sgt;
-	enum transfer_state state;
 
 	int last_in_request;
 
