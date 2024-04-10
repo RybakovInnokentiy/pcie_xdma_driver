@@ -64,8 +64,8 @@ struct xdma_dev *xdma_device_open(const char *mname, struct pci_dev *pdev)
 		return NULL;
 
 	xdev->mod_name = DRV_NAME;
-	xdev->user_max = MAX_USER_IRQ;
-	xdev->h2c_channel_max = XDMA_CHANNEL_NUM_MAX;
+	xdev->user_max = MAX_USER_IRQ; // TODO: fix naming
+	xdev->h2c_channel_max = XDMA_CHANNEL_NUM_MAX; // TODO: is it max value or total count
 	xdev->c2h_channel_max = XDMA_CHANNEL_NUM_MAX;
 
 	rv = pci_enable_device(pdev);
@@ -117,7 +117,7 @@ err_map:
 	if (xdev->got_regions)
 		pci_release_regions(pdev);
 err_regions:
-	if (!xdev->regions_in_use)
+	if (!xdev->regions_in_use) // TODO: not used
 		pci_disable_device(pdev);
 err_enable:
 	return NULL;
@@ -144,9 +144,7 @@ int xdma_register_init(struct xdma_dev *xdev)
 
 struct xdma_dev *alloc_dev_instance(struct pci_dev *pdev)
 {
-	int i;
 	struct xdma_dev *xdev;
-	struct xdma_engine *engine;
 
 	xdev = kzalloc(sizeof(struct xdma_dev), GFP_KERNEL);
 	if (!xdev) {
@@ -158,7 +156,6 @@ struct xdma_dev *alloc_dev_instance(struct pci_dev *pdev)
 	xdev->config_bar_idx = -1;
 	xdev->user_bar_idx = -1;
 	xdev->irq_line = -1;
-
 	xdev->pdev = pdev;
 
 	return xdev;
@@ -202,6 +199,8 @@ int map_single_bar(struct xdma_dev *xdev, struct pci_dev *pdev, int idx)
 	resource_size_t bar_start;
 	resource_size_t bar_len;
 	resource_size_t map_len;
+	// TODO: check if we need to use kernel attributes like this:
+	// https://elixir.bootlin.com/linux/v6.1.84/source/include/linux/compiler_types.h
 
 	bar_start = pci_resource_start(pdev, idx);
 	bar_len = pci_resource_len(pdev, idx);

@@ -48,6 +48,7 @@
 
 #define MAGIC_DEVICE 0xDDDDDDDDUL
 
+// TODO: add some necessary comments
 #define XDMA_BAR_NUM 2
 #define XDMA_CONFIG_BAR_NUM 0
 #define XDMA_DMA_BAR_NUM 1

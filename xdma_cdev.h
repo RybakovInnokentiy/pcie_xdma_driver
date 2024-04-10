@@ -76,10 +76,6 @@ static const char *const devnode_names[] = {
 };
 // clang-format on
 
-static inline void xdev_flag_set(struct xdma_dev *xdev,
-				 enum xdev_flags_bits fbit);
-static inline int xdev_flag_test(struct xdma_dev *xdev,
-				 enum xdev_flags_bits fbit);
 void xdma_cdev_cleanup(void);
 int xdma_cdev_init(void);
 int xdma_create_interfaces(struct xdma_dev *xdev);

@@ -1,7 +1,20 @@
 #include "xdma_cdev.h"
 #include "xdma_lib.h"
+#include <asm-generic/iomap.h>
 
 static struct class *g_xdma_class;
+
+static inline void xdev_flag_set(struct xdma_dev *xdev,
+				 enum xdev_flags_bits fbit)
+{
+	xdev->flags |= 1 << fbit;
+}
+
+static inline int xdev_flag_test(struct xdma_dev *xdev,
+				 enum xdev_flags_bits fbit)
+{
+	return xdev->flags & (1 << fbit);
+}
 
 /* CTRL BAR */
 
@@ -139,39 +152,39 @@ ssize_t char_sgdma_read_write(struct file *file, const char __user *buf,
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + H2C_CHANNEL_REG + 0x0004);
 	iowrite32(cpu_to_le32(0x08FFFE06), ctrl_bar + C2H_CHANNEL_REG + 0x0004);
 
-	if (write == 1) {
-		copy_from_user(user_buf_char, buf, PAGE_SIZE);
+	if (write) {
+		// TODO: use mmap instead of copy_from_user
+		if (copy_from_user(user_buf_char, buf, PAGE_SIZE))
+			return -EFAULT;
+
 		x_desc->dst_addr_lo = cpu_to_le32(0x00000000);
 		x_desc->dst_addr_hi = cpu_to_le32(0x00000000);
 		x_desc->src_addr_lo = cpu_to_le32(PCI_DMA_L(buffer_bus_addr));
 		x_desc->src_addr_hi = cpu_to_le32(PCI_DMA_H(buffer_bus_addr));
-		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)),
-			  ctrl_bar + H2C_SGDMA_REG + 0x0080);
-		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)),
-			  ctrl_bar + H2C_SGDMA_REG + 0x0084);
+		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)), ctrl_bar + H2C_SGDMA_REG + 0x0080);
+		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + H2C_SGDMA_REG + 0x0084);
 		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + H2C_SGDMA_REG + 0x0088);
-		iowrite32(cpu_to_le32(0x00000001), ctrl_bar + H2C_CHANNEL_REG +
-				  0x0008); // start engine (W1S register)
+		iowrite32(cpu_to_le32(0x00000001), ctrl_bar + H2C_CHANNEL_REG + 0x0008); // start engine (W1S register)
 		while (ioread32(ctrl_bar + H2C_CHANNEL_REG + 0x0048) == 0x00000000); // wait for descriptor list compeleted
 	} else {
 		x_desc->src_addr_lo = cpu_to_le32(0x00000000);
 		x_desc->src_addr_hi = cpu_to_le32(0x00000000);
 		x_desc->dst_addr_lo = cpu_to_le32(PCI_DMA_L(buffer_bus_addr));
 		x_desc->dst_addr_hi = cpu_to_le32(PCI_DMA_H(buffer_bus_addr));
-		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)),
-			  ctrl_bar + C2H_SGDMA_REG + 0x0080);
-		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)),
-			  ctrl_bar + C2H_SGDMA_REG + 0x0084);
+		iowrite32(cpu_to_le32(PCI_DMA_L(desc_bus_addr)),  ctrl_bar + C2H_SGDMA_REG + 0x0080);
+		iowrite32(cpu_to_le32(PCI_DMA_H(desc_bus_addr)), ctrl_bar + C2H_SGDMA_REG + 0x0084);
 		iowrite32(cpu_to_le32(0x00000000), ctrl_bar + C2H_SGDMA_REG + 0x0088);
 		iowrite32(cpu_to_le32(0x00000001), ctrl_bar + C2H_CHANNEL_REG + 0x0008); // start engine (W1S register)
 		while (ioread32(ctrl_bar + C2H_CHANNEL_REG + 0x0048) == 0x00000000); // wait for descriptor list compeleted
 	}
 
-	if (write == 1) {
-		copy_from_user(user_buf_char, buf, PAGE_SIZE);
+	if (write) {
+		if (copy_from_user(user_buf_char, buf, PAGE_SIZE))
+			return -EFAULT;
 		rv = PAGE_SIZE;
 	} else {
-		copy_to_user(buf, user_buf_char, PAGE_SIZE);
+		if (copy_to_user((void *)buf, user_buf_char, PAGE_SIZE))
+			return -EFAULT;
 		rv = count;
 		(*pos) += count;
 	}
@@ -357,18 +370,6 @@ del_cdev:
 unregister_region:
 	unregister_chrdev_region(xcdev->cdevno, XDMA_MINOR_COUNT);
 	return rv;
-}
-
-static inline void xdev_flag_set(struct xdma_dev *xdev,
-				 enum xdev_flags_bits fbit)
-{
-	xdev->flags |= 1 << fbit;
-}
-
-static inline int xdev_flag_test(struct xdma_dev *xdev,
-				 enum xdev_flags_bits fbit)
-{
-	return xdev->flags & (1 << fbit);
 }
 
 int xdma_create_interfaces(struct xdma_dev *xdev)

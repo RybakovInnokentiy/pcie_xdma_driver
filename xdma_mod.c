@@ -41,6 +41,9 @@ static void xdev_free(struct xdma_dev *xdev)
 static int xdma_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	int rv = 0;
+
+	// TODO: do alloc and free at the same level
+	// TODO: DRV_NAME is not used in function
 	struct xdma_dev *xdev = xdma_device_open(DRV_NAME, pdev);
 
 	if (!xdev) {
