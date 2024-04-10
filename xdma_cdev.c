@@ -16,6 +16,109 @@ static inline int xdev_flag_test(struct xdma_dev *xdev,
 	return xdev->flags & (1 << fbit);
 }
 
+static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type)
+{
+	struct xdma_dev *xdev = xcdev->xdev;
+
+	xcdev->sys_device = device_create(g_xdma_class, &xdev->pdev->dev,
+					  xcdev->cdevno, NULL,
+					  devnode_names[type], xdev->idx, 0);
+
+	if (!xcdev->sys_device) {
+		pr_err("device create(%s) failed \n", devnode_names[type]);
+		return -1;
+	}
+
+	return 0;
+}
+
+static int destroy_xcdev(struct xdma_cdev *cdev)
+{
+	if (!cdev) {
+		pr_warn("cdev NULL.\n");
+		return -EINVAL;
+	}
+
+	if (!cdev->xdev) {
+		pr_err("xdev NULL\n");
+		return -EINVAL;
+	}
+
+	if (!g_xdma_class) {
+		pr_err("g_xdma_class NULL\n");
+		return -EINVAL;
+	}
+
+	if (!cdev->sys_device) {
+		pr_err("cdev sys_device NULL\n");
+		return -EINVAL;
+	}
+
+	if (cdev->sys_device)
+		device_destroy(g_xdma_class, cdev->cdevno);
+
+	cdev_del(&cdev->cdev);
+
+	return 0;
+}
+
+static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar,
+			enum cdev_type type)
+{
+	int rv;
+	int minor;
+	dev_t dev;
+
+	rv = alloc_chrdev_region(&dev, XDMA_MINOR_BASE, XDMA_MINOR_COUNT,
+				 XDMA_NODE_NAME);
+	minor = MINOR(dev);
+
+	xdev->major = MAJOR(dev);
+	xcdev->cdev.owner = THIS_MODULE;
+	xcdev->xdev = xdev;
+	xcdev->bar = bar;
+
+	switch (type) {
+	case CHAR_USER:
+	case CHAR_CTRL:
+		cdev_ctrl_init(xcdev);
+		break;
+	case CHAR_XDMA_H2C:
+		cdev_sgdma_init(xcdev);
+		break;
+	case CHAR_XDMA_C2H:
+		cdev_sgdma_init(xcdev);
+		break;
+	default:
+		pr_info("type 0x%x NOT supported.\n", type);
+		return -EINVAL;
+	}
+
+	xcdev->cdevno = MKDEV(xdev->major, minor);
+	rv = cdev_add(&xcdev->cdev, xcdev->cdevno, 1);
+	if (rv < 0) {
+		pr_err("cdev_add failed %d, type 0x%x. \n", rv, type);
+		goto unregister_region;
+	}
+
+	dbg_init("xcdev 0x%p, %u:%u, type 0x%x.\n", xcdev, xdev->major, minor,
+		 type);
+
+	if (g_xdma_class) {
+		rv = create_sys_device(xcdev, type);
+		if (rv < 0)
+			goto del_cdev;
+	}
+
+	return 0;
+
+del_cdev:
+	cdev_del(&xcdev->cdev);
+unregister_region:
+	unregister_chrdev_region(xcdev->cdevno, XDMA_MINOR_COUNT);
+	return rv;
+}
+
 /* CTRL BAR */
 
 int char_open(struct inode *inode, struct file *file)
@@ -267,109 +370,6 @@ void cdev_sgdma_init(struct xdma_cdev *xcdev)
 void cdev_ctrl_init(struct xdma_cdev *xcdev)
 {
 	cdev_init(&xcdev->cdev, &ctrl_fops);
-}
-
-static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type)
-{
-	struct xdma_dev *xdev = xcdev->xdev;
-
-	xcdev->sys_device = device_create(g_xdma_class, &xdev->pdev->dev,
-					  xcdev->cdevno, NULL,
-					  devnode_names[type], xdev->idx, 0);
-
-	if (!xcdev->sys_device) {
-		pr_err("device create(%s) failed \n", devnode_names[type]);
-		return -1;
-	}
-
-	return 0;
-}
-
-static int destroy_xcdev(struct xdma_cdev *cdev)
-{
-	if (!cdev) {
-		pr_warn("cdev NULL.\n");
-		return -EINVAL;
-	}
-
-	if (!cdev->xdev) {
-		pr_err("xdev NULL\n");
-		return -EINVAL;
-	}
-
-	if (!g_xdma_class) {
-		pr_err("g_xdma_class NULL\n");
-		return -EINVAL;
-	}
-
-	if (!cdev->sys_device) {
-		pr_err("cdev sys_device NULL\n");
-		return -EINVAL;
-	}
-
-	if (cdev->sys_device)
-		device_destroy(g_xdma_class, cdev->cdevno);
-
-	cdev_del(&cdev->cdev);
-
-	return 0;
-}
-
-static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar,
-			enum cdev_type type)
-{
-	int rv;
-	int minor;
-	dev_t dev;
-
-	rv = alloc_chrdev_region(&dev, XDMA_MINOR_BASE, XDMA_MINOR_COUNT,
-				 XDMA_NODE_NAME);
-	minor = MINOR(dev);
-
-	xdev->major = MAJOR(dev);
-	xcdev->cdev.owner = THIS_MODULE;
-	xcdev->xdev = xdev;
-	xcdev->bar = bar;
-
-	switch (type) {
-	case CHAR_USER:
-	case CHAR_CTRL:
-		cdev_ctrl_init(xcdev);
-		break;
-	case CHAR_XDMA_H2C:
-		cdev_sgdma_init(xcdev);
-		break;
-	case CHAR_XDMA_C2H:
-		cdev_sgdma_init(xcdev);
-		break;
-	default:
-		pr_info("type 0x%x NOT supported.\n", type);
-		return -EINVAL;
-	}
-
-	xcdev->cdevno = MKDEV(xdev->major, minor);
-	rv = cdev_add(&xcdev->cdev, xcdev->cdevno, 1);
-	if (rv < 0) {
-		pr_err("cdev_add failed %d, type 0x%x. \n", rv, type);
-		goto unregister_region;
-	}
-
-	dbg_init("xcdev 0x%p, %u:%u, type 0x%x.\n", xcdev, xdev->major, minor,
-		 type);
-
-	if (g_xdma_class) {
-		rv = create_sys_device(xcdev, type);
-		if (rv < 0)
-			goto del_cdev;
-	}
-
-	return 0;
-
-del_cdev:
-	cdev_del(&xcdev->cdev);
-unregister_region:
-	unregister_chrdev_region(xcdev->cdevno, XDMA_MINOR_COUNT);
-	return rv;
 }
 
 int xdma_create_interfaces(struct xdma_dev *xdev)

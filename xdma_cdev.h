@@ -81,10 +81,6 @@ int xdma_cdev_init(void);
 int xdma_create_interfaces(struct xdma_dev *xdev);
 void cdev_ctrl_init(struct xdma_cdev *xcdev);
 void cdev_sgdma_init(struct xdma_cdev *xcdev);
-static int create_sys_device(struct xdma_cdev *xcdev, enum cdev_type type);
-static int destroy_xcdev(struct xdma_cdev *cdev);
-static int create_xcdev(struct xdma_dev *xdev, struct xdma_cdev *xcdev, int bar,
-			enum cdev_type type);
 void xdev_destroy_interfaces(struct xdma_dev *xdev);
 
 #endif
