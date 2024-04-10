@@ -27,6 +27,8 @@ include_directories(${KERNEL_HEADERS_DIR}/include)
 set(DRIVER_NAME xdma_driver)
 set(SOURCE_NAMES xdma_lib xdma_cdev xdma_mod)
 
+add_compile_definitions(KBUILD_MODNAME="${DRIVER_NAME}")
+
 foreach (NAME ${SOURCE_NAMES})
     set(SOURCE_FILES ${SOURCE_FILES} ${NAME}.c)
 endforeach()
